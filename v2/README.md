@@ -20,6 +20,22 @@
 
 引き継ぐもの: 状態遷移（`logic`）、計測方式（`requestAnimationFrame` + `event.timeStamp`）、ベスト記録（`localStorage`）、TLA+ で検証した状態遷移（`statechart/`）。
 
+## 役割分担
+
+| 人 | 担当 | 指示書 |
+|---|---|---|
+| OKE | 土台（雛形・`.npmrc`・依存）→ 画面の部品 → `App.tsx`、PR のマージ | [tasks/OKE.md](tasks/OKE.md) |
+| SHINODA | `logic.ts` の移植 → AI コメント（Workers AI）→ Cloudflare Pages への公開 | [tasks/SHINODA.md](tasks/SHINODA.md) |
+| NOBU | `timer.ts` の移植 → `useGame` フック → E2E（Playwright） | [tasks/NOBU.md](tasks/NOBU.md) |
+| HORIUCHI | `storage.ts` の移植 → vitest の設定 → CI と Dependabot | [tasks/HORIUCHI.md](tasks/HORIUCHI.md) |
+
+進める順番:
+
+1. 段階0: OKE が雛形を main に入れる（ほかの3人はこれを待つ）
+2. 段階1: 4人が並列に進める（移植・部品・CI）
+3. 段階2: `useGame`（NOBU）→ `App.tsx`（OKE）→ E2E（NOBU）
+4. 段階3〜4: AI コメントと公開（SHINODA）
+
 ## 文書
 
 | 文書 | 内容 |
