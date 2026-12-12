@@ -4,10 +4,18 @@
 //
 // 課金される AI 呼び出しを守るため、次の順で確かめる（安いもの・回数を数えないものが先）:
 //   メソッド → Origin → Content-Type → 本文の大きさ・読み込み → JSON の検査 → 停止スイッチ
-//   → IP ごとの回数制限 → 全体の回数制限 → AI
+//   → IP ごとの回数制限 → 日次の予算（Durable Object）→ AI
 // 停止スイッチを回数制限より前に置くのは、止めている間に枠を消費させないため。
+//
+// 日次の予算は全利用者で 1 つを共有する。少数の IP から送るだけで使い切れる（IP ごとの制限 × 接続元の数）ので、
+// 他の利用者がその日のコメントを受け取れなくなることは防げない。それでもよいとしている理由:
+// 使い切られても困るのは AI コメントが出ないことだけで、ゲーム本体は変わらず動く（AC-9）。
+// 一方で課金・無料枠の超過は、この予算で確実に止まる。
 
 import { ROUNDS_PER_SET, summarize } from '../src/logic'
+
+// wrangler が Durable Object のクラスを見つけられるよう、入口から export する（wrangler.jsonc の durable_objects）
+export { AiBudget } from './ai-budget'
 
 export const DEFAULT_MODEL = '@cf/google/gemma-4-26b-a4b-it'
 export const MAX_TIME_MS = 10_000
@@ -17,8 +25,8 @@ export const MAX_COMMENT_LENGTH = 80
 export const MAX_BODY_BYTES = 1_024
 
 const COMMENT_PATH = '/api/comment'
-/** 全体の回数制限で使う固定キー（wrangler.jsonc の GLOBAL_LIMITER） */
-export const GLOBAL_LIMIT_KEY = 'global'
+/** 日次の予算を数える Durable Object の名前。常に同じ 1 インスタンスを使う */
+export const AI_BUDGET_NAME = 'global'
 /** IPv6 はこの数の 16 ビット区切り（= /64）までを回数制限のキーにする */
 const IPV6_PREFIX_GROUPS = 4
 const IPV6_GROUPS = 8
@@ -31,16 +39,29 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>
 }
 
+/** AiBudget（worker/ai-budget.ts）のスタブ。RPC なので戻り値は必ず Promise */
+export interface AiBudgetStub {
+  tryConsume(): Promise<boolean>
+}
+
+/** AiBudget の Durable Object 名前空間のうち、使う部分 */
+interface AiBudgetNamespace {
+  idFromName(name: string): unknown
+  get(id: unknown): AiBudgetStub
+}
+
 export interface Env {
   AI: { run(model: string, input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown> }
   /** 接続元ごとの回数制限（IPv4 はアドレス、IPv6 は /64 単位） */
   COMMENT_LIMITER: RateLimiter
-  /** Worker 全体の回数制限。固定キー GLOBAL_LIMIT_KEY で数える */
-  GLOBAL_LIMITER: RateLimiter
+  /** AI を呼ぶ回数の日次予算（UTC で区切る）。名前 AI_BUDGET_NAME の 1 インスタンスで全体を数える */
+  AI_BUDGET: AiBudgetNamespace
   ASSETS: { fetch(request: Request): Promise<Response> }
   AI_MODEL?: string
   /** 停止スイッチ。"true" のときだけ AI を呼ぶ。それ以外（未設定を含む）は 204 を返して何もしない */
   AI_ENABLED?: string
+  /** 1 日（UTC）に AI を呼んでよい回数。Durable Object 側で読む（worker/budget.ts の parseDailyLimit） */
+  AI_DAILY_LIMIT?: string
 }
 
 type ErrorCode =
@@ -170,6 +191,17 @@ async function checkLimit(limiter: RateLimiter, key: string, label: string): Pro
   }
 }
 
+/** 日次の予算から 1 回分を使う。通せるなら null、断るなら応答を返す。失敗したら AI を呼ばずに 502 */
+async function checkBudget(budget: AiBudgetNamespace): Promise<Response | null> {
+  try {
+    const allowed = await budget.get(budget.idFromName(AI_BUDGET_NAME)).tryConsume()
+    return allowed ? null : error('rate_limited', 429)
+  } catch (err) {
+    console.error('comment: daily budget failed:', errorName(err))
+    return error('ai_unavailable', 502)
+  }
+}
+
 function userPrompt(times: readonly number[]): string {
   const { average, fastest } = summarize(times)
   return `5回の記録: ${times.join(', ')} ms。平均 ${average} ms、最速 ${fastest} ms。`
@@ -242,7 +274,7 @@ async function handleComment(request: Request, env: Env): Promise<Response> {
   const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown'
   const limited =
     (await checkLimit(env.COMMENT_LIMITER, rateLimitKey(ip), 'per-IP')) ??
-    (await checkLimit(env.GLOBAL_LIMITER, GLOBAL_LIMIT_KEY, 'global'))
+    (await checkBudget(env.AI_BUDGET))
   if (limited !== null) return limited
 
   try {

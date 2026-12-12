@@ -174,7 +174,10 @@ v1 と同じ。
 | モデル | Workers AI のオープンウェイトモデル。モデル名は環境変数 `AI_MODEL` で指定し、コードに固定しない。既定は `@cf/google/gemma-4-26b-a4b-it`。`chat_template_kwargs: { enable_thinking: false }` を必ず付ける（`notes/ai-model-selection.md`） |
 | 出力 | 日本語で1〜2文。80文字以内に切り詰める |
 | プロンプト | 「平均 X ms、最速 Y ms。日本語で1〜2文、励ます一言を」程度の固定文。利用者の入力文を含めない |
-| 回数制限 | 付ける（NFR-10）。無料枠を超えると失敗または課金になるため。`ratelimits` バインディングで IP ごとに制限する。値は未決（`01_REQUIREMENTS.md` の未決 2）。制限に当たった場合は、画面がコメント欄を出さない |
+| 回数制限（IP ごと） | 付ける（NFR-10）。`ratelimits` バインディング `COMMENT_LIMITER` で接続元ごとに制限する（IPv4 はアドレス、IPv6 は /64 単位）。値は未決（`01_REQUIREMENTS.md` の未決 2）。`ratelimits` は Cloudflare の拠点ごとに数えるので、全体の上限には使わない |
+| 日次の予算（全体） | 無料枠を超えると失敗または課金になるため、AI を呼ぶ回数を 1 日（UTC）単位で全体で数える。SQLite 版 Durable Object `AiBudget`（`worker/ai-budget.ts`、バインディング `AI_BUDGET`）の 1 インスタンスを `idFromName("global")` で呼び、`tryConsume()` で 1 回分を使う。上限は var `AI_DAILY_LIMIT`（既定 2000。正の整数でなければ 2000）。gemma-4 は 1 回約 1.7 Neurons なので 2000 回で約 3,400 Neurons となり、無料枠（1 日 10,000 Neurons）に収まる。保存するのは当日分だけで、日付が変わったら上書きする |
+| 検査の順番（Worker 側） | メソッド → Origin → Content-Type → 本文 → JSON → 停止スイッチ（`AI_ENABLED`）→ IP ごとの回数制限 → 日次の予算 → AI。IP ごとの制限・日次の予算に当たったら 429（`{ "error": "rate_limited" }`）、どちらかの確認自体が失敗したら AI を呼ばずに 502 |
+| 予算の使い切り | 予算は全利用者で共有するため、少数の接続元から送るだけで当日分を使い切れる。この場合も困るのは AI コメントが出ないことだけで、ゲームと結果表示は変わらない（AC-9）。課金と無料枠の超過は予算で止まるので、これは受け入れる。画面は 429 を受けたらコメント欄を出さない |
 | タイムアウト | 3 秒で打ち切る。画面側の `fetch` にも `AbortSignal.timeout` を付ける |
 | 失敗時 | 画面はコメント欄を出さない。エラーは画面に表示しない。ゲームと結果表示は変わらない（AC-9） |
 
@@ -184,8 +187,8 @@ v1 と同じ。
 |---|---|
 | ローカル | `npm run dev`（Vite）。Worker と AI バインディングを含めた確認は `wrangler dev` で行う。Workers AI をローカルから呼べるかは、初期化のときに実際に確かめる |
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
-| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）と `ratelimits` バインディングを宣言する |
-| 変数 | `AI_MODEL` は var。`.dev.vars.example` に項目名だけ書く。秘密情報はない |
+| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`migrations` の `new_sqlite_classes`）を宣言する |
+| 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT` は var。`.dev.vars.example` に項目名だけ書く。秘密情報はない |
 | デプロイの起動 | 手動（`wrangler deploy`）か、Git 連携の自動デプロイか。初期化のときに決める（`01_REQUIREMENTS.md` の未決 5） |
 
 ## 11. 検証仕様

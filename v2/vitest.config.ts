@@ -1,9 +1,14 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig, mergeConfig } from 'vitest/config'
 import viteConfig from './vite.config.ts'
 
 export default mergeConfig(
   viteConfig,
   defineConfig({
+    resolve: {
+      // workerd が実行時に用意するモジュール。node では読めないので、テスト用の代わりに差し替える
+      alias: { 'cloudflare:workers': fileURLToPath(new URL('./tests/stubs/cloudflare-workers.ts', import.meta.url)) },
+    },
     test: {
       include: ['tests/**/*.test.{ts,tsx}'],
       coverage: {

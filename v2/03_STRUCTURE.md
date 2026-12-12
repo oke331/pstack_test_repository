@@ -23,7 +23,7 @@ v2/
 ├── vite.config.ts                 # React
 ├── vitest.config.ts
 ├── playwright.config.ts
-├── wrangler.jsonc                 # Workers の設定（静的アセット dist、AI・ratelimits バインディング、var）
+├── wrangler.jsonc                 # Workers の設定（静的アセット dist、AI・ratelimits・Durable Object バインディング、var）
 ├── .dev.vars.example              # 項目名のみ（AI_MODEL）
 ├── index.html                     # Vite のエントリ
 ├── statechart/                    # v1 の feat/logic から流用（TLA+ 仕様と chart.mmd）
@@ -63,7 +63,9 @@ v2/
 | `src/hooks/useGame.ts` | `useReducer(next)`、`waiting` の間のタイマー、`finished` での保存を束ねる | `useGame()`（状態、`press`、`start`、ベスト記録を返す） | 4.2, 7章, 8章 |
 | `src/App.tsx` | `pointerdown`・`keydown` を `useGame` に流し、`Stage` と `ResultPanel` を切り替える | なし | 5章 |
 | `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
-| `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `fetch`（`/api/comment` を振り分け） | 9章 |
+| `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `fetch`（`/api/comment` を振り分け）、`AiBudget`（再 export） | 9章 |
+| `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.tryConsume()` | 9章 |
+| `worker/budget.ts` | 【任意】日次予算の計算（純粋関数） | `parseDailyLimit`、`utcDay`、`consumeBudget` | 9章 |
 
 - 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
 - `components/*` は `logic`・`timer`・`storage` を直接呼ばない。`useGame` の返り値だけを受け取る。
@@ -132,7 +134,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
 | Dependabot | `.github/dependabot.yml` に npm、weekly、ディレクトリ `/` |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
-| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って付ける（NFR-10）。値は未決 |
+| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。値は未決。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で付ける |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
 
@@ -142,7 +144,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 |---|---|
 | デプロイ先 | Cloudflare Workers（静的アセット付き）。SHINODA の Cloudflare アカウントを使う。アカウント ID などの具体値は文書に書かない |
 | 準備 | `wrangler login` で SHINODA のアカウントにログインしておく。Worker 名は初期化のときに決める |
-| 構成 | 1つの Worker で、静的アセット（`dist`）と `worker/index.ts` を配信する。`wrangler.jsonc` に静的アセットの設定、AI バインディング（名前 `AI`）、`ratelimits` バインディングを書く |
+| 構成 | 1つの Worker で、静的アセット（`dist`）と `worker/index.ts` を配信する。`wrangler.jsonc` に静的アセットの設定、AI バインディング（名前 `AI`）、`ratelimits` バインディング、Durable Object（`AI_BUDGET`）と `migrations` を書く |
 | デプロイの起動 | 手動（`wrangler deploy`）か、Git 連携の自動デプロイか。初期化のときに決める。自動にする場合は「`main` へのマージ = 本番」「feature ブランチの push = Preview」に一本化し、マージ後に本番へ反映されたことを確かめる |
 | 反映の確認 | デプロイ後は、本番の URL で V-1〜V-9 を確かめる。動作確認は、本番ではなく Preview で先に行う |
 | AI の注意 | Workers AI は、無料枠を超えると失敗または課金になる。回数制限を入れてから公開する |

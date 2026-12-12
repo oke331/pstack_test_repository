@@ -4,9 +4,12 @@ import worker, {
   DEFAULT_MODEL,
   MAX_BODY_BYTES,
   MAX_COMMENT_LENGTH,
+  AiBudget,
   rateLimitKey,
+  type AiBudgetStub,
   type Env,
 } from '../worker/index'
+import { AiBudget as AiBudgetClass } from '../worker/ai-budget'
 
 const TIMES = [312, 287, 265, 251, 240]
 const ORIGIN = 'https://example.test'
@@ -21,18 +24,20 @@ function aiReply(content: unknown, finishReason = 'stop') {
 function makeEnv(overrides: Partial<Env> = {}) {
   const run = vi.fn<Env['AI']['run']>(async () => aiReply('徐々にタイムが縮まっていて素晴らしいです。'))
   const limit = vi.fn<Env['COMMENT_LIMITER']['limit']>(async () => ({ success: true }))
-  const globalLimit = vi.fn<Env['GLOBAL_LIMITER']['limit']>(async () => ({ success: true }))
+  const tryConsume = vi.fn<AiBudgetStub['tryConsume']>(async () => true)
+  const idFromName = vi.fn<Env['AI_BUDGET']['idFromName']>(() => 'budget-id')
+  const getBudget = vi.fn<Env['AI_BUDGET']['get']>(() => ({ tryConsume }))
   const assetsFetch = vi.fn<Env['ASSETS']['fetch']>(async () => new Response('asset'))
   const env: Env = {
     AI: { run },
     COMMENT_LIMITER: { limit },
-    GLOBAL_LIMITER: { limit: globalLimit },
+    AI_BUDGET: { idFromName, get: getBudget },
     ASSETS: { fetch: assetsFetch },
     AI_MODEL: '@cf/test/model',
     AI_ENABLED: 'true',
     ...overrides,
   }
-  return { env, run, limit, globalLimit, assetsFetch }
+  return { env, run, limit, tryConsume, idFromName, getBudget, assetsFetch }
 }
 
 function post(body: unknown, headers: Record<string, string> = {}) {
@@ -271,16 +276,16 @@ describe('POST /api/comment: AI の失敗（502、詳細は返さない）', () 
 
 describe('POST /api/comment: 停止スイッチ（AI_ENABLED）', () => {
   it.each([['false'], [''], ['TRUE'], ['1'], [undefined]])(
-    'AI_ENABLED が %j なら 204 を返し、AI も回数制限（IP ごと・全体）も呼ばない',
+    'AI_ENABLED が %j なら 204 を返し、AI も回数制限も日次の予算も使わない',
     async (value) => {
-      const { env, run, limit, globalLimit } = makeEnv({ AI_ENABLED: value })
+      const { env, run, limit, tryConsume } = makeEnv({ AI_ENABLED: value })
       const response = await worker.fetch(post({ times: TIMES }), env)
       expect(response.status).toBe(204)
       expect(response.headers.get('Cache-Control')).toBe('no-store')
       expect(await response.text()).toBe('')
       expect(run).not.toHaveBeenCalled()
       expect(limit).not.toHaveBeenCalled()
-      expect(globalLimit).not.toHaveBeenCalled()
+      expect(tryConsume).not.toHaveBeenCalled()
     },
   )
 
@@ -415,7 +420,7 @@ describe('POST /api/comment: Origin（同一オリジンだけ、403）', () => 
   ]
 
   it.each(cases)('%s なら 403 を返し、本文を読まず AI も回数制限も呼ばない', async (_label, headers) => {
-    const { env, run, limit, globalLimit } = makeEnv()
+    const { env, run, limit, tryConsume } = makeEnv()
     const request = postWith(headers)
     const res = await call(request, env)
     expect(res.status).toBe(403)
@@ -423,7 +428,7 @@ describe('POST /api/comment: Origin（同一オリジンだけ、403）', () => 
     expect(request.bodyUsed).toBe(false)
     expect(run).not.toHaveBeenCalled()
     expect(limit).not.toHaveBeenCalled()
-    expect(globalLimit).not.toHaveBeenCalled()
+    expect(tryConsume).not.toHaveBeenCalled()
   })
 })
 
@@ -471,37 +476,55 @@ describe('POST /api/comment: 検査の順番', () => {
     expect(res.status).toBe(415)
   })
 
-  it('IP ごと → 全体: IP ごとの制限に当たったら全体の枠は数えない', async () => {
-    const { env, globalLimit } = makeEnv({ COMMENT_LIMITER: { limit: vi.fn(async () => ({ success: false })) } })
+  it('IP ごと → 日次の予算: IP ごとの制限に当たったら予算は数えない', async () => {
+    const { env, tryConsume } = makeEnv({ COMMENT_LIMITER: { limit: vi.fn(async () => ({ success: false })) } })
     expect((await call(post({ times: TIMES }), env)).status).toBe(429)
-    expect(globalLimit).not.toHaveBeenCalled()
+    expect(tryConsume).not.toHaveBeenCalled()
   })
 })
 
-describe('POST /api/comment: 全体の回数制限（GLOBAL_LIMITER）', () => {
-  it('IP ごとの制限を通ったあと、固定キー "global" で全体の制限を確かめる', async () => {
-    const { env, limit, globalLimit } = makeEnv()
+describe('POST /api/comment: 日次の予算（Durable Object AI_BUDGET）', () => {
+  it('IP ごとの制限を通ったあと、名前 "global" の 1 インスタンスで予算を 1 回分消費する', async () => {
+    const { env, limit, tryConsume, idFromName, getBudget } = makeEnv()
     expect((await call(post({ times: TIMES }), env)).status).toBe(200)
     expect(limit).toHaveBeenCalledOnce()
-    expect(globalLimit).toHaveBeenCalledWith({ key: 'global' })
+    expect(idFromName).toHaveBeenCalledWith('global')
+    expect(getBudget).toHaveBeenCalledWith('budget-id')
+    expect(tryConsume).toHaveBeenCalledOnce()
   })
 
-  it('全体の制限に当たったら 429 を返し、AI を呼ばない', async () => {
-    const { env, run } = makeEnv({ GLOBAL_LIMITER: { limit: vi.fn(async () => ({ success: false })) } })
+  it('予算を使い切っていたら 429（IP ごとと同じ本文）を返し、AI を呼ばない', async () => {
+    const { env, run, tryConsume } = makeEnv()
+    tryConsume.mockResolvedValue(false)
     const res = await call(post({ times: TIMES }), env)
     expect(res.status).toBe(429)
     expect(res.json).toEqual({ error: 'rate_limited' })
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('全体の制限の確認自体が失敗したら AI を呼ばずに 502（詳細は返さない）', async () => {
-    const { env, run } = makeEnv({
-      GLOBAL_LIMITER: { limit: vi.fn(async () => Promise.reject(new Error('global down: secret-detail'))) },
+  it('Durable Object の呼び出しが失敗したら AI を呼ばずに 502（詳細は返さない）', async () => {
+    const { env, run, tryConsume } = makeEnv()
+    tryConsume.mockRejectedValue(new Error('budget down: secret-detail'))
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(502)
+    expect(res.json).toEqual({ error: 'ai_unavailable' })
+    expect(res.text).not.toContain('secret-detail')
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('スタブの取得が同期的に例外を投げても 502 で、AI を呼ばない', async () => {
+    const { env, run, idFromName } = makeEnv()
+    idFromName.mockImplementation(() => {
+      throw new Error('no binding: secret-detail')
     })
     const res = await call(post({ times: TIMES }), env)
     expect(res.status).toBe(502)
     expect(res.text).not.toContain('secret-detail')
     expect(run).not.toHaveBeenCalled()
+  })
+
+  it('wrangler が見つけられるよう、Durable Object のクラスを Worker の入口から export する', () => {
+    expect(AiBudget).toBe(AiBudgetClass)
   })
 })
 

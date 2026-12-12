@@ -26,19 +26,23 @@
       "namespace_id": "1001",
       // 仮値: 接続元ごとに 60 秒で 5 回まで（IPv4 はアドレス、IPv6 は /64 単位で数える）。値は未決（01_REQUIREMENTS.md の未決 2）
       "simple": { "limit": 5, "period": 60 }
-    },
-    {
-      "name": "GLOBAL_LIMITER",
-      // この Worker の AI コメント全体の上限。固定キー "global" で数え、IP を替えても合計は超えられない
-      "namespace_id": "1002",
-      // 仮値: 全体で 60 秒に 30 回まで。課金・無料枠の上限を守るための天井（period は 10 か 60 のみ）
-      "simple": { "limit": 30, "period": 60 }
     }
   ],
+  // AI を呼ぶ回数の日次予算。Worker は idFromName("global") で常に同じ 1 インスタンスを呼ぶ（worker/ai-budget.ts）。
+  // ratelimits は拠点ごとに数えるため全体の上限にならない。合計を正確に数えるためにこちらを使う
+  "durable_objects": {
+    "bindings": [{ "name": "AI_BUDGET", "class_name": "AiBudget" }]
+  },
+  // Free プランで使えるのは SQLite 版の Durable Object だけ。一度適用した tag は書き換えない（追記のみ）
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AiBudget"] }],
   "vars": {
     "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it",
     // 停止スイッチ。"true" 以外にすると /api/comment は AI を呼ばず 204 を返し、画面にはコメントが出ない
-    "AI_ENABLED": "true"
+    "AI_ENABLED": "true",
+    // 1 日（UTC）に AI を呼んでよい回数。正の整数でなければ 2000 として扱う。
+    // gemma-4 は 1 回約 1.7 Neurons なので 2000 回で約 3,400 Neurons。無料枠（1 日 10,000 Neurons）に収まり、請求は出ない。
+    // 使い切ると /api/comment は 429 を返し、画面にコメントが出ないだけでゲームは動く（AC-9）
+    "AI_DAILY_LIMIT": "2000"
   },
   "observability": {
     "enabled": true
