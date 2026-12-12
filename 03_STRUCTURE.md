@@ -54,7 +54,7 @@ reaction-game/
 | 時間 | SHINODA | NOBU | HORIUCHI | OKE |
 |---|---|---|---|---|
 | 0〜5分 | 準備（pstack の導入・clone・`feat/logic` の作成） | 準備（`feat/timer` の作成） | 準備（`feat/storage` の作成） | 準備（`feat/ui` の作成） |
-| 5〜25分 | `tests/logic.test.js` を先に書き、`logic.js` を実装する。`node --test` を通し、PR を出す | `tests/timer.test.js` を書き、`timer.js` を実装する。`node --test` を通し、PR を出す | `tests/storage.test.js` を先に書き、`storage.js` を実装する。`node --test` を通し、PR を出す | `index.html`・`style.css`・`app.js` を実装し、PR を出す |
+| 5〜25分 | `tests/logic.test.js` を先に書き、`logic.js` を実装する。`node --test tests/*.test.js` を通し、PR を出す | `tests/timer.test.js` を書き、`timer.js` を実装する。`node --test tests/*.test.js` を通し、PR を出す | `tests/storage.test.js` を先に書き、`storage.js` を実装する。`node --test tests/*.test.js` を通し、PR を出す | `index.html`・`style.css`・`app.js` を実装し、PR を出す |
 | 25〜32分 | 統合の確認に加わる | 同左 | 同左 | 4つの PR を main にマージし、`index.html` を開いて V-1〜V-7 を全員で確かめる |
 | 32〜35分 | 1人1分で振り返る | 同左 | 同左 | 同左 |
 

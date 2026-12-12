@@ -54,14 +54,14 @@ git switch -c feat/logic origin/main
 ## 4. テストして PR を出す（全員）
 
 ```bash
-node --test
+node --test tests/*.test.js
 git add <自分の担当ファイル> tests/<自分のテスト>
 git commit -m "feat: <何を作ったか>"
 git push -u origin feat/logic
 gh pr create --fill
 ```
 
-OKE はテストがないので、`node --test` は省いてかまいません。
+OKE はテストがないので、`node --test tests/*.test.js` は省いてかまいません。
 
 ## 5. 統合する（OKE・25〜32分）
 
@@ -73,7 +73,7 @@ OKE はテストがないので、`node --test` は省いてかまいません�
 2. 手元の main を最新にして、ゲームを開きます。
    ```bash
    git switch main && git pull
-   node --test
+   node --test tests/*.test.js
    open index.html
    ```
 3. 全員で `02_SPECIFICATION.md` 10章の V-1〜V-7 を確かめます。

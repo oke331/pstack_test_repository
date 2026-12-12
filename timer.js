@@ -11,7 +11,7 @@ const MAX_DELAY_MS = 4000;
  * @returns {number} MIN_DELAY_MS 以上 MAX_DELAY_MS 未満のミリ秒
  */
 function randomDelay(random = Math.random) {
-  throw new Error('未実装: randomDelay');
+  return MIN_DELAY_MS + random() * (MAX_DELAY_MS - MIN_DELAY_MS);
 }
 
 /**
@@ -22,7 +22,38 @@ function randomDelay(random = Math.random) {
  * @returns {() => void} 取り消し関数。呼んだ後は onGo が呼ばれない。何回呼んでも安全。
  */
 function scheduleGo(onGo) {
-  throw new Error('未実装: scheduleGo');
+  let cancelled = false;
+  let timeoutId = null;
+  let rafHandle = null;
+
+  function cancel() {
+    cancelled = true;
+    if (timeoutId != null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (rafHandle != null) {
+      cancelAnimationFrame(rafHandle);
+      rafHandle = null;
+    }
+  }
+
+  const delayMs = randomDelay();
+  timeoutId = setTimeout(() => {
+    timeoutId = null;
+    if (cancelled) {
+      return;
+    }
+    rafHandle = requestAnimationFrame((at) => {
+      rafHandle = null;
+      if (cancelled) {
+        return;
+      }
+      onGo(at);
+    });
+  }, delayMs);
+
+  return cancel;
 }
 
 if (typeof module !== 'undefined') {
