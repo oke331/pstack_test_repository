@@ -108,11 +108,11 @@ function makeBudget(env: AiBudgetEnv = {}) {
 
 async function consumeTimes(budget: AiBudget, client: string, times: number): Promise<BudgetResult[]> {
   const results: BudgetResult[] = []
-  for (let i = 0; i < times; i += 1) results.push(await budget.tryConsume(client))
+  for (let i = 0; i < times; i += 1) results.push(await budget.consume(client))
   return results
 }
 
-describe('AiBudget（Durable Object、SQLite）', () => {
+describe('AiBudget.consume（Durable Object、SQLite）: 理由付きで 1 回分を使う', () => {
   it('接続元ごとの上限まで ok、そのあとは client。他の接続元は別に数える', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
     const { budget } = makeBudget({ AI_DAILY_LIMIT: '100', AI_DAILY_LIMIT_PER_CLIENT: '2' })
@@ -125,7 +125,7 @@ describe('AiBudget（Durable Object、SQLite）', () => {
     const { budget } = makeBudget({ AI_DAILY_LIMIT: '3', AI_DAILY_LIMIT_PER_CLIENT: '2' })
     expect(await consumeTimes(budget, 'a', 2)).toEqual(['ok', 'ok'])
     expect(await consumeTimes(budget, 'b', 2)).toEqual(['ok', 'global'])
-    expect(await budget.tryConsume('c')).toBe('global')
+    expect(await budget.consume('c')).toBe('global')
   })
 
   it.each([
@@ -150,8 +150,8 @@ describe('AiBudget（Durable Object、SQLite）', () => {
   it('全体の上限で断ったときは、接続元の数も増やさない', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
     const { budget, rows } = makeBudget({ AI_DAILY_LIMIT: '1', AI_DAILY_LIMIT_PER_CLIENT: '5' })
-    expect(await budget.tryConsume('a')).toBe('ok')
-    expect(await budget.tryConsume('b')).toBe('global')
+    expect(await budget.consume('a')).toBe('ok')
+    expect(await budget.consume('b')).toBe('global')
     expect(rows('usage_total')).toEqual([{ day: '2026-12-12', count: 1 }])
     expect(rows('usage_by_client')).toEqual([{ day: '2026-12-12', client: 'a', count: 1 }])
   })
@@ -159,18 +159,18 @@ describe('AiBudget（Durable Object、SQLite）', () => {
   it('同時に呼ばれても上限を超えない', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
     const { budget } = makeBudget({ AI_DAILY_LIMIT: '100', AI_DAILY_LIMIT_PER_CLIENT: '20' })
-    const results = await Promise.all(Array.from({ length: 30 }, () => budget.tryConsume('a')))
+    const results = await Promise.all(Array.from({ length: 30 }, () => budget.consume('a')))
     expect(results.filter((r) => r === 'ok')).toHaveLength(20)
   })
 
   it('UTC の日付が変わると数え直し、前日までの行を消す', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T23:59:59Z') })
     const { budget, rows } = makeBudget({ AI_DAILY_LIMIT: '1', AI_DAILY_LIMIT_PER_CLIENT: '1' })
-    expect(await budget.tryConsume('a')).toBe('ok')
-    expect(await budget.tryConsume('a')).toBe('global')
+    expect(await budget.consume('a')).toBe('ok')
+    expect(await budget.consume('a')).toBe('global')
 
     vi.setSystemTime(new Date('2026-12-13T00:00:01Z'))
-    expect(await budget.tryConsume('a')).toBe('ok')
+    expect(await budget.consume('a')).toBe('ok')
     expect(rows('usage_total')).toEqual([{ day: '2026-12-13', count: 1 }])
     expect(rows('usage_by_client')).toEqual([{ day: '2026-12-13', client: 'a', count: 1 }])
   })
@@ -181,15 +181,15 @@ describe('AiBudget（Durable Object、SQLite）', () => {
     expect((await consumeTimes(budget, 'a', 21)).filter((r) => r === 'ok')).toHaveLength(20)
 
     storage.db.prepare('UPDATE usage_total SET count = 1999').run()
-    expect(await budget.tryConsume('b')).toBe('ok')
-    expect(await budget.tryConsume('c')).toBe('global')
+    expect(await budget.consume('b')).toBe('ok')
+    expect(await budget.consume('c')).toBe('global')
   })
 
   it('インスタンスを作り直しても（再起動）、保存した数から続ける', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
     const env = { AI_DAILY_LIMIT_PER_CLIENT: '2' }
     const { budget, storage } = makeBudget(env)
-    expect(await budget.tryConsume('a')).toBe('ok')
+    expect(await budget.consume('a')).toBe('ok')
     const restarted = new AiBudget({ storage }, env)
     expect(await consumeTimes(restarted, 'a', 2)).toEqual(['ok', 'client'])
   })
@@ -197,7 +197,7 @@ describe('AiBudget（Durable Object、SQLite）', () => {
   it.each([[''], ['x'.repeat(MAX_CLIENT_KEY_LENGTH + 1)]])('接続元のキー %j は数えずに client（全体の予算切れとは扱わない）', async (key) => {
     vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
     const { budget, rows } = makeBudget()
-    expect(await budget.tryConsume(key)).toBe('client')
+    expect(await budget.consume(key)).toBe('client')
     expect(rows('usage_total')).toEqual([])
   })
 
@@ -216,5 +216,40 @@ describe('AiBudget（Durable Object、SQLite）', () => {
       ['client', 'TEXT', 1, 2],
       ['count', 'INTEGER', 1, 0],
     ])
+  })
+})
+
+describe('AiBudget.tryConsume: 旧版 Worker 向けに boolean のまま残す（使えたときだけ true）', () => {
+  // 段階的デプロイの間、旧版 Worker は新版の Durable Object の tryConsume を呼び、戻り値を真偽で読む。
+  // 文字列（'client' / 'global'）を返すと真とみなされて予算を無視されるので、boolean を返し続ける
+  it.each<[AiBudgetEnv, string[], boolean[]]>([
+    [{ AI_DAILY_LIMIT: '100', AI_DAILY_LIMIT_PER_CLIENT: '1' }, ['a', 'a'], [true, false]],
+    [{ AI_DAILY_LIMIT: '1', AI_DAILY_LIMIT_PER_CLIENT: '5' }, ['a', 'b'], [true, false]],
+    [{ AI_DAILY_LIMIT: '0' }, ['a'], [false]],
+    [{ AI_DAILY_LIMIT_PER_CLIENT: '0' }, ['a'], [false]],
+  ])('%j で %j の順に呼ぶと %j（ok だけ true、client・global は false）', async (env, clients, expected) => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { budget } = makeBudget(env)
+    const results: unknown[] = []
+    for (const client of clients) results.push(await budget.tryConsume(client))
+    expect(results).toEqual(expected)
+    for (const result of results) expect(typeof result).toBe('boolean')
+  })
+
+  it('不正なキーは false で、何も保存しない', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { budget, rows } = makeBudget()
+    expect(await budget.tryConsume('')).toBe(false)
+    expect(rows('usage_total')).toEqual([])
+  })
+
+  it('consume と同じ数を使う（tryConsume で使った分は consume からも見える）', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { budget, rows } = makeBudget({ AI_DAILY_LIMIT: '100', AI_DAILY_LIMIT_PER_CLIENT: '2' })
+    expect(await budget.tryConsume('a')).toBe(true)
+    expect(await budget.consume('a')).toBe('ok')
+    expect(await budget.tryConsume('a')).toBe(false)
+    expect(await budget.consume('a')).toBe('client')
+    expect(rows('usage_total')).toEqual([{ day: '2026-12-12', count: 2 }])
   })
 })

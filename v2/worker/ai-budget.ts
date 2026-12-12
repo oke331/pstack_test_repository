@@ -32,9 +32,23 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
    * 今日の枠から 1 回分を使う。全体と clientKey の分の両方を 1 増やせたら 'ok'。
    * どちらかが上限に達していたら、どちらの上限か（'global' か 'client'）を返し、どちらも増やさない。
    * 同期の SQL だけを 1 つのトランザクションで実行するので、途中に他の呼び出しが割り込まず、片方だけ増えることもない。
-   * 戻り値を理由付きにしただけで、保存する表（SCHEMA）は変えていない。
+   * 新版の Worker はこちらを呼ぶ。保存する表（SCHEMA）は tryConsume と共通で、形は変えていない。
    */
-  async tryConsume(clientKey: string): Promise<BudgetResult> {
+  async consume(clientKey: string): Promise<BudgetResult> {
+    return this.#consumeSync(clientKey)
+  }
+
+  /**
+   * 旧版 Worker 向けの口。使えたときだけ true、断るときは false（consume と同じ数を使う）。
+   * 段階的デプロイの間、旧版 Worker は新版のこの Durable Object を呼んで戻り値を真偽で読むので、
+   * ここで文字列（'client' / 'global'）を返すと真とみなされて予算を無視される。だから boolean のまま残す
+   */
+  async tryConsume(clientKey: string): Promise<boolean> {
+    return this.#consumeSync(clientKey) === 'ok'
+  }
+
+  // RPC で外から呼べないよう、TypeScript の private ではなく # で隠す
+  #consumeSync(clientKey: string): BudgetResult {
     // 不正なキーは、その接続元の問題として断る（全体の予算切れとして Worker に覚えさせない）
     if (!isValidClientKey(clientKey)) return 'client'
     const limits = {

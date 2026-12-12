@@ -72,7 +72,8 @@ v2/
 | `src/App.tsx` | `pointerdown`・`keydown` を `useGame` に流し、`Stage` と `ResultPanel` を切り替える | なし | 5章 |
 | `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
 | `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `fetch`（`/api/comment` を振り分け）、`AiBudget`（再 export） | 9章 |
-| `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.tryConsume()`（`'ok' \| 'client' \| 'global'` を返す） | 9章 |
+| `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.consume()`（`'ok' \| 'client' \| 'global'` を返す）、`AiBudget.tryConsume()`（旧版 Worker 向け。boolean） | 9章 |
+| `worker/budget-cache.ts` | 【任意】全体の予算切れの日を isolate のメモリに覚える | `isBudgetExhausted`、`markBudgetExhausted`、`resetBudgetCacheForTesting`（テスト用） | 9章 |
 | `worker/budget.ts` | 【任意】日次予算の計算（純粋関数） | `DEFAULT_AI_DAILY_LIMIT`、`DEFAULT_AI_DAILY_LIMIT_PER_CLIENT`、`parseDailyLimit`、`parseClientDailyLimit`、`utcDay`、`judgeUsage`、`BudgetResult`、`isValidClientKey` | 9章 |
 
 - 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
