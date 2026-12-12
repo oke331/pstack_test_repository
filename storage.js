@@ -15,7 +15,15 @@ const STORAGE_KEY = 'reaction-game:best';
  * @returns {Best}
  */
 function loadBest(storage) {
-  throw new Error('未実装: loadBest');
+  try {
+    const saved = JSON.parse((storage ?? window.localStorage).getItem(STORAGE_KEY));
+    return {
+      bestAverage: parseBestScore(saved?.bestAverage),
+      bestSingle: parseBestScore(saved?.bestSingle),
+    };
+  } catch {
+    return { bestAverage: null, bestSingle: null };
+  }
 }
 
 /**
@@ -25,7 +33,10 @@ function loadBest(storage) {
  * @returns {Best}
  */
 function updateBest(best, summary) {
-  throw new Error('未実装: updateBest');
+  return {
+    bestAverage: pickBestScore(best.bestAverage, summary.average),
+    bestSingle: pickBestScore(best.bestSingle, summary.fastest),
+  };
 }
 
 /**
@@ -35,7 +46,22 @@ function updateBest(best, summary) {
  * @returns {boolean} 保存できたら true
  */
 function saveBest(best, storage) {
-  throw new Error('未実装: saveBest');
+  try {
+    const { bestAverage, bestSingle } = best;
+    (storage ?? window.localStorage).setItem(STORAGE_KEY, JSON.stringify({ bestAverage, bestSingle }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 他ファイルとトップレベルの名前を共有するため、補助関数にも Best を含む名前を付ける。
+function parseBestScore(value) {
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function pickBestScore(saved, current) {
+  return saved === null ? current : Math.min(saved, current);
 }
 
 if (typeof module !== 'undefined') {
