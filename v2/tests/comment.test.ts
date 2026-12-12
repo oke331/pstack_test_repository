@@ -204,10 +204,23 @@ describe('POST /api/comment: 入力検査（400）', () => {
 })
 
 describe('POST /api/comment: 回数制限', () => {
-  it('CF-Connecting-IP が無いときは共通のキーで数える', async () => {
-    const { env, limit } = makeEnv()
-    await call(postWith({ 'Content-Type': 'application/json', Origin: ORIGIN }), env)
-    expect(limit).toHaveBeenCalledWith({ key: 'unknown' })
+  it.each([[{}], [{ 'CF-Connecting-IP': '' }], [{ 'CF-Connecting-IP': '   ' }]])(
+    'CF-Connecting-IP が無い・空なら共通のキーで数えずに 400（%j）',
+    async (ipHeader) => {
+      const { env, limit, tryConsume, run } = makeEnv()
+      const res = await call(postWith({ 'Content-Type': 'application/json', Origin: ORIGIN, ...ipHeader }), env)
+      expect(res.status).toBe(400)
+      expect(res.json).toEqual({ error: 'bad_request' })
+      expect(limit).not.toHaveBeenCalled()
+      expect(tryConsume).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+
+  it('停止中は CF-Connecting-IP が無くても 204（IP の確認は停止スイッチの後）', async () => {
+    const { env } = makeEnv({ AI_ENABLED: 'false' })
+    const res = await call(postWith({ 'Content-Type': 'application/json', Origin: ORIGIN }), env)
+    expect(res.status).toBe(204)
   })
 
   it('接続元 IP をキーに制限を確かめる', async () => {
@@ -493,6 +506,17 @@ describe('POST /api/comment: 日次の予算（Durable Object AI_BUDGET）', () 
     expect(tryConsume).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['203.0.113.7', '203.0.113.7'],
+    ['2001:db8:1:2::aaaa', '2001:db8:1:2::/64'],
+    ['::ffff:192.0.2.1', '192.0.2.1'],
+  ])('接続元ごとの日次上限のため、回数制限と同じキーを予算に渡す（%s → %s）', async (ip, key) => {
+    const { env, limit, tryConsume } = makeEnv()
+    await call(post({ times: TIMES }, { 'CF-Connecting-IP': ip }), env)
+    expect(limit).toHaveBeenCalledWith({ key })
+    expect(tryConsume).toHaveBeenCalledWith(key)
+  })
+
   it('予算を使い切っていたら 429（IP ごとと同じ本文）を返し、AI を呼ばない', async () => {
     const { env, run, tryConsume } = makeEnv()
     tryConsume.mockResolvedValue(false)
@@ -537,11 +561,37 @@ describe('rateLimitKey: IPv6 は /64 単位、IPv4 はアドレスそのもの',
     ['2001:db8::1', '2001:db8:0:0::/64'],
     ['::1', '0:0:0:0::/64'],
     ['fe80::1%eth0', 'fe80:0:0:0::/64'],
-    ['::ffff:192.0.2.1', '0:0:0:0::/64'],
     ['unknown', 'unknown'],
   ])('%s → %s', (ip, key) => {
     expect(rateLimitKey(ip)).toBe(key)
   })
+
+  it.each([
+    ['::ffff:192.0.2.1', '192.0.2.1'],
+    ['::FFFF:192.0.2.1', '192.0.2.1'],
+    ['0:0:0:0:0:ffff:192.0.2.1', '192.0.2.1'],
+    ['::ffff:c000:201', '192.0.2.1'],
+    ['::ffff:C000:0201', '192.0.2.1'],
+    ['0:0:0:0:0:ffff:cb00:7107', '203.0.113.7'],
+  ])('IPv4-mapped（%s）は中の IPv4 アドレス（%s）として数える', (ip, key) => {
+    expect(rateLimitKey(ip)).toBe(key)
+  })
+
+  it('IPv4-mapped の利用者どうしは別々のキーになる（/64 にまとめない）', () => {
+    expect(rateLimitKey('::ffff:192.0.2.1')).not.toBe(rateLimitKey('::ffff:192.0.2.2'))
+  })
+
+  it('::ffff: 以外の先頭を持つ IPv4 埋め込みは、通常の IPv6 と同じく /64', () => {
+    expect(rateLimitKey('64:ff9b::192.0.2.1')).toBe('64:ff9b:0:0::/64')
+    expect(rateLimitKey('1::ffff:192.0.2.1')).toBe('1:0:0:0::/64')
+  })
+
+  it.each([['::ffff:192.0.2.256'], ['::ffff:192.0.2'], ['::ffff:192.0.02.1'], ['::ffff:1.2.3.4.5'], ['2001:db8:1:2::zzzz'], ['1.2.3.4::1'], ['0:0:0:0:0:ffff:192.0.2.1:1']])(
+    '形の崩れた値 %s は、そのままキーにする',
+    (ip) => {
+      expect(rateLimitKey(ip)).toBe(ip)
+    },
+  )
 
   it('同じ /64 の中でアドレスを替えても、同じキーで数える', async () => {
     const { env, limit } = makeEnv()

@@ -29,7 +29,8 @@
     }
   ],
   // AI を呼ぶ回数の日次予算。Worker は idFromName("global") で常に同じ 1 インスタンスを呼ぶ（worker/ai-budget.ts）。
-  // ratelimits は拠点ごとに数えるため全体の上限にならない。合計を正確に数えるためにこちらを使う
+  // ratelimits は拠点ごとに数えるため全体の上限にならない。合計を正確に数えるためにこちらを使う。
+  // 全体（AI_DAILY_LIMIT）と接続元ごと（AI_DAILY_LIMIT_PER_CLIENT）の 1 日の回数を、同じインスタンスの SQLite で数える
   "durable_objects": {
     "bindings": [{ "name": "AI_BUDGET", "class_name": "AiBudget" }]
   },
@@ -42,7 +43,11 @@
     // 1 日（UTC）に AI を呼んでよい回数。正の整数でなければ 2000 として扱う。
     // gemma-4 は 1 回約 1.7 Neurons なので 2000 回で約 3,400 Neurons。無料枠（1 日 10,000 Neurons）に収まり、請求は出ない。
     // 使い切ると /api/comment は 429 を返し、画面にコメントが出ないだけでゲームは動く（AC-9）
-    "AI_DAILY_LIMIT": "2000"
+    "AI_DAILY_LIMIT": "2000",
+    // 1 つの接続元（IPv4 はアドレス、IPv6 は /64）が 1 日（UTC）に AI を呼んでよい回数。正の整数でなければ 20 として扱う。
+    // 60 秒 5 回の制限だけだと 1 つの IP から 1 日 7,200 回送れて全体の 2000 回を 1 つで使い切れるため。
+    // 20 回なら全体を使い切るのに 100 個の接続元が要る。上限に達した接続元には 429 を返す
+    "AI_DAILY_LIMIT_PER_CLIENT": "20"
   },
   "observability": {
     "enabled": true

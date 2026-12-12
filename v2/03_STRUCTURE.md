@@ -24,7 +24,7 @@ v2/
 ├── vitest.config.ts
 ├── playwright.config.ts
 ├── wrangler.jsonc                 # Workers の設定（静的アセット dist、AI・ratelimits・Durable Object バインディング、var）
-├── .dev.vars.example              # 項目名のみ（AI_MODEL）
+├── .dev.vars.example              # 項目名のみ（var 4 つ。コメントで書く）
 ├── index.html                     # Vite のエントリ
 ├── statechart/                    # v1 の feat/logic から流用（TLA+ 仕様と chart.mmd）
 ├── src/
@@ -134,7 +134,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
 | Dependabot | `.github/dependabot.yml` に npm、weekly、ディレクトリ `/` |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
-| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。値は未決。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で付ける |
+| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。値は未決。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
 

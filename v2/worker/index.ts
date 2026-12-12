@@ -4,12 +4,14 @@
 //
 // 課金される AI 呼び出しを守るため、次の順で確かめる（安いもの・回数を数えないものが先）:
 //   メソッド → Origin → Content-Type → 本文の大きさ・読み込み → JSON の検査 → 停止スイッチ
-//   → IP ごとの回数制限 → 日次の予算（Durable Object）→ AI
+//   → 接続元 IP（CF-Connecting-IP）→ IP ごとの回数制限 → 日次の予算（Durable Object）→ AI
 // 停止スイッチを回数制限より前に置くのは、止めている間に枠を消費させないため。
 //
-// 日次の予算は全利用者で 1 つを共有する。少数の IP から送るだけで使い切れる（IP ごとの制限 × 接続元の数）ので、
-// 他の利用者がその日のコメントを受け取れなくなることは防げない。それでもよいとしている理由:
-// 使い切られても困るのは AI コメントが出ないことだけで、ゲーム本体は変わらず動く（AC-9）。
+// 日次の予算は全体（AI_DAILY_LIMIT、既定 2000 回）と接続元ごと（AI_DAILY_LIMIT_PER_CLIENT、既定 20 回）の 2 段。
+// 接続元ごとの上限があるので、1 つの IP（IPv6 は /64）では全体の予算を使い切れず、使い切るには 100 個の接続元が要る
+// （60 秒 5 回の制限だけだと 1 つの IP から 1 日 7,200 回送れて、1 つで使い切れた）。
+// それでも多数の接続元から送られれば使い切られ、他の利用者がその日のコメントを受け取れなくなることは防げない。
+// それでもよいとしている理由: 使い切られても困るのは AI コメントが出ないことだけで、ゲーム本体は変わらず動く（AC-9）。
 // 一方で課金・無料枠の超過は、この予算で確実に止まる。
 
 import { ROUNDS_PER_SET, summarize } from '../src/logic'
@@ -41,7 +43,8 @@ interface RateLimiter {
 
 /** AiBudget（worker/ai-budget.ts）のスタブ。RPC なので戻り値は必ず Promise */
 export interface AiBudgetStub {
-  tryConsume(): Promise<boolean>
+  /** clientKey は rateLimitKey() の値。全体と接続元ごとの日次上限を両方確かめて 1 回分を使う */
+  tryConsume(clientKey: string): Promise<boolean>
 }
 
 /** AiBudget の Durable Object 名前空間のうち、使う部分 */
@@ -54,14 +57,16 @@ export interface Env {
   AI: { run(model: string, input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown> }
   /** 接続元ごとの回数制限（IPv4 はアドレス、IPv6 は /64 単位） */
   COMMENT_LIMITER: RateLimiter
-  /** AI を呼ぶ回数の日次予算（UTC で区切る）。名前 AI_BUDGET_NAME の 1 インスタンスで全体を数える */
+  /** AI を呼ぶ回数の日次予算（UTC で区切る）。名前 AI_BUDGET_NAME の 1 インスタンスで全体と接続元ごとを数える */
   AI_BUDGET: AiBudgetNamespace
   ASSETS: { fetch(request: Request): Promise<Response> }
   AI_MODEL?: string
   /** 停止スイッチ。"true" のときだけ AI を呼ぶ。それ以外（未設定を含む）は 204 を返して何もしない */
   AI_ENABLED?: string
-  /** 1 日（UTC）に AI を呼んでよい回数。Durable Object 側で読む（worker/budget.ts の parseDailyLimit） */
+  /** 1 日（UTC）に AI を呼んでよい回数（全体）。Durable Object 側で読む（worker/budget.ts の parseDailyLimit） */
   AI_DAILY_LIMIT?: string
+  /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。Durable Object 側で読む（parseClientDailyLimit） */
+  AI_DAILY_LIMIT_PER_CLIENT?: string
 }
 
 type ErrorCode =
@@ -151,32 +156,60 @@ function isJsonContentType(request: Request): boolean {
   return mediaType === 'application/json'
 }
 
-/** IPv6 を 8 個の 16 ビット区切りに展開する。形が崩れていれば null */
-function expandIpv6(address: string): string[] | null {
+/** 点区切りの IPv4 を 4 つの数に分ける。0〜255 の 10 進数（先頭 0 なし）が 4 つでなければ null */
+function parseIpv4(address: string): number[] | null {
+  const octets = address.split('.')
+  if (octets.length !== 4 || !octets.every((o) => /^(0|[1-9]\d{0,2})$/.test(o))) return null
+  const values = octets.map(Number)
+  return values.every((v) => v <= 255) ? values : null
+}
+
+/** 末尾が IPv4 表記なら 2 個の 16 ビット区切りに置き換えた新しい配列を返す。IPv4 表記が崩れていれば null */
+function expandIpv4Tail(groups: readonly string[]): string[] | null {
+  const last = groups.at(-1)
+  if (last === undefined || !last.includes('.')) return [...groups]
+  const ipv4 = parseIpv4(last)
+  if (ipv4 === null) return null
+  const [a, b, c, d] = ipv4 as [number, number, number, number]
+  return [...groups.slice(0, -1), ((a << 8) | b).toString(16), ((c << 8) | d).toString(16)]
+}
+
+/** IPv6 を 8 個の 16 ビットの数に展開する。末尾の IPv4 表記（::ffff:192.0.2.1 など）は 2 区切りに直す。形が崩れていれば null */
+function expandIpv6(address: string): number[] | null {
   const halves = address.split('::')
   if (halves.length > 2) return null
   const toGroups = (part: string | undefined): string[] => (part ? part.split(':') : [])
-  const head = toGroups(halves[0])
-  const tail = toGroups(halves[1])
-  // 末尾が IPv4 表記（::ffff:192.0.2.1 など）なら 2 区切り分として数える
-  const last = tail.at(-1) ?? head.at(-1) ?? ''
-  const ipv4Groups = last.includes('.') ? 1 : 0
-  const written = head.length + tail.length + ipv4Groups
+  // IPv4 表記はアドレスの最後にだけ書ける（:: があればその後ろ、無ければ全体の最後）
+  const head = halves.length === 1 ? expandIpv4Tail(toGroups(halves[0])) : toGroups(halves[0])
+  const tail = expandIpv4Tail(toGroups(halves[1]))
+  if (head === null || tail === null) return null
+  const written = head.length + tail.length
   if (halves.length === 1 ? written !== IPV6_GROUPS : written >= IPV6_GROUPS) return null
   const groups = [...head, ...Array<string>(IPV6_GROUPS - written).fill('0'), ...tail]
-  const hexGroups = groups.slice(0, IPV6_PREFIX_GROUPS)
-  return hexGroups.every((g) => /^[0-9a-f]{1,4}$/i.test(g)) ? groups : null
+  return groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g)) ? groups.map((g) => parseInt(g, 16)) : null
+}
+
+/** IPv4-mapped（::ffff:0:0/96）なら中の IPv4 アドレスを返す。違えば null */
+function mappedIpv4(groups: readonly number[]): string | null {
+  const isMapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff
+  if (!isMapped) return null
+  const [high, low] = [groups[6]!, groups[7]!]
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.')
 }
 
 /**
- * 回数制限のキー。IPv4 はアドレスそのもの、IPv6 は /64 の接頭辞。
+ * 回数制限・接続元ごとの日次上限のキー。IPv4 はアドレスそのもの、IPv6 は /64 の接頭辞。
  * IPv6 では 1 契約に /64 以上が割り当てられることが多く、その中でアドレスを替えれば制限をすり抜けられるため。
+ * IPv4-mapped（::ffff:a.b.c.d、::ffff:XXXX:XXXX）は IPv4 の利用者なので、中の IPv4 アドレスをキーにする
+ * （/64 にすると、その形で届く IPv4 の利用者全員が 1 つのキーを共有してしまう）。
  */
 export function rateLimitKey(ip: string): string {
   if (!ip.includes(':')) return ip
   const groups = expandIpv6(ip.split('%')[0]!)
   if (groups === null) return ip
-  const prefix = groups.slice(0, IPV6_PREFIX_GROUPS).map((g) => parseInt(g, 16).toString(16))
+  const ipv4 = mappedIpv4(groups)
+  if (ipv4 !== null) return ipv4
+  const prefix = groups.slice(0, IPV6_PREFIX_GROUPS).map((g) => g.toString(16))
   return `${prefix.join(':')}::/64`
 }
 
@@ -191,10 +224,13 @@ async function checkLimit(limiter: RateLimiter, key: string, label: string): Pro
   }
 }
 
-/** 日次の予算から 1 回分を使う。通せるなら null、断るなら応答を返す。失敗したら AI を呼ばずに 502 */
-async function checkBudget(budget: AiBudgetNamespace): Promise<Response | null> {
+/**
+ * 日次の予算（全体と接続元ごと）から 1 回分を使う。通せるなら null、断るなら応答を返す。
+ * 失敗したら AI を呼ばずに 502
+ */
+async function checkBudget(budget: AiBudgetNamespace, clientKey: string): Promise<Response | null> {
   try {
-    const allowed = await budget.get(budget.idFromName(AI_BUDGET_NAME)).tryConsume()
+    const allowed = await budget.get(budget.idFromName(AI_BUDGET_NAME)).tryConsume(clientKey)
     return allowed ? null : error('rate_limited', 429)
   } catch (err) {
     console.error('comment: daily budget failed:', errorName(err))
@@ -271,10 +307,12 @@ async function handleComment(request: Request, env: Env): Promise<Response> {
   // 止めているときは回数制限を数えず、AI も呼ばない。画面側は 204 を「コメントなし」として扱う
   if (env.AI_ENABLED !== 'true') return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
 
-  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+  // Cloudflare 経由なら必ず付く。無いものを 1 つの共通キーで数えると、全員の枠を 1 人で使えてしまうので断る
+  const ip = request.headers.get('CF-Connecting-IP')?.trim()
+  if (!ip) return error('bad_request', 400)
+  const clientKey = rateLimitKey(ip)
   const limited =
-    (await checkLimit(env.COMMENT_LIMITER, rateLimitKey(ip), 'per-IP')) ??
-    (await checkBudget(env.AI_BUDGET))
+    (await checkLimit(env.COMMENT_LIMITER, clientKey, 'per-IP')) ?? (await checkBudget(env.AI_BUDGET, clientKey))
   if (limited !== null) return limited
 
   try {
