@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>反応速度ゲーム</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-phase="idle">
+  <!-- 担当: OKE。画面全体が入力領域になる -->
+  <main id="stage"></main>
+
+  <!-- 読み込み順は変えない。ES モジュールにしない（file:// で開けなくなるため） -->
+  <script src="logic.js"></script>
+  <script src="timer.js"></script>
+  <script src="storage.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
