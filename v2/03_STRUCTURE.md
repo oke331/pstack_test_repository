@@ -154,7 +154,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | 単体 | `logic`・`timer`・`storage` | vitest | v1 のテストを移植する。`next` が引数を書き換えないことを、凍らせた state で毎回確かめる |
 | フック | `useGame` | vitest + `@testing-library/react` + フェイクタイマー | フライング後に古いタイマーが鳴らないこと（V-10）、`finished` で1回だけ保存すること |
 | Functions | 入力の検査、回数制限、失敗時の挙動 | vitest（`env.AI` は差し替える） | 【任意】範囲外の入力が 400、制限超過・AI の失敗時にエラー本文を漏らさないこと |
-| E2E | V-1〜V-9、V-11 | Playwright | 時計を操作して待機時間を進める。`localStorage` を使えない状態、ダーク配色、375px 幅を試す |
+| E2E | V-1〜V-9、V-11 | Playwright | 時計を操作して待機時間を進める。`localStorage` を使えない状態、ダーク配色、375px 幅を試す。Playwright の端末プロジェクトに iPhone と Pixel（`hasTouch`）を足し、V-12 をタップで確かめる |
 | 状態遷移の検証 | `statechart/` | TLC（`/pstack:statechart`） | 仕様の遷移を変えたときだけ再検査する |
 
 ## 8. 実装の進め方

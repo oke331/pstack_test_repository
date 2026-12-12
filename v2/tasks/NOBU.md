@@ -14,6 +14,7 @@
 2. `useGame` は、`logic`・`timer`・`storage` の3つが main に入ってから始めます。`useReducer(next)`、待機中だけ動くタイマー、`finished` での保存を束ねます。
    - **フライングしたら、`scheduleGo` の取り消し関数を必ず呼びます**（`useEffect` のクリーンアップ）。呼ばないと古いタイマーが次の回で鳴ります（V-10、`statechart/` の前提）。
 3. E2E は、OKE さんの `App.tsx` が main に入ってから書きます。時計を操作して待機時間を進めます。
+   - スマホ用に、Playwright の端末プロジェクト（iPhone・Pixel、`hasTouch`）を足し、V-12（タップだけで遊ぶ、連打・長押し・2本指タップ）を確かめます。
 
 ## 完了条件
 
