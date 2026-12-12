@@ -29,21 +29,26 @@ export interface DailyUsage {
 /** 1 日の上限。DailyUsage と同じ区分 */
 export type DailyLimits = DailyUsage
 
-function parsePositiveInteger(raw: string | undefined, fallback: number): number {
+/**
+ * 0 以上の整数として読む。0 は「AI を呼ばない」という意味で、そのまま 0 を返す。
+ * 未設定・空・負・小数・数字以外・大きすぎる値は fallback（既定値）に戻す。
+ * AI をすぐ止めたいときの主な手段は停止スイッチ AI_ENABLED（"true" 以外で 204）。0 は予算の側から止めるときに使う
+ */
+function parseNonNegativeInteger(raw: string | undefined, fallback: number): number {
   const text = raw?.trim() ?? ''
   if (!/^\d+$/.test(text)) return fallback
   const value = Number(text)
-  return Number.isSafeInteger(value) && value > 0 ? value : fallback
+  return Number.isSafeInteger(value) ? value : fallback
 }
 
-/** AI_DAILY_LIMIT を正の整数として読む。未設定・0 以下・小数・数字以外は既定値（2000）に戻す */
+/** AI_DAILY_LIMIT を 0 以上の整数として読む。0 なら AI を呼ばない。未設定・負・小数・数字以外は既定値（2000）に戻す */
 export function parseDailyLimit(raw: string | undefined): number {
-  return parsePositiveInteger(raw, DEFAULT_AI_DAILY_LIMIT)
+  return parseNonNegativeInteger(raw, DEFAULT_AI_DAILY_LIMIT)
 }
 
-/** AI_DAILY_LIMIT_PER_CLIENT を正の整数として読む。未設定・0 以下・小数・数字以外は既定値（20）に戻す */
+/** AI_DAILY_LIMIT_PER_CLIENT を 0 以上の整数として読む。0 なら AI を呼ばない。未設定・負・小数・数字以外は既定値（20）に戻す */
 export function parseClientDailyLimit(raw: string | undefined): number {
-  return parsePositiveInteger(raw, DEFAULT_AI_DAILY_LIMIT_PER_CLIENT)
+  return parseNonNegativeInteger(raw, DEFAULT_AI_DAILY_LIMIT_PER_CLIENT)
 }
 
 /** Workers AI の無料枠と同じく UTC で日付を区切る */
@@ -51,9 +56,18 @@ export function utcDay(now: Date): string {
   return now.toISOString().slice(0, 10)
 }
 
-/** 全体と接続元の両方が上限の手前なら、1 回分を使ってよい */
-export function canConsume(usage: DailyUsage, limits: DailyLimits): boolean {
-  return usage.total < limits.total && usage.client < limits.client
+/**
+ * 1 回分を使えるかの判定。使えるなら 'ok'。断るときはどちらの上限かを返す。
+ * - 'global': 全体の予算切れ。その UTC の日のうちは誰が来ても断るので、Worker は isolate のメモリに覚えて
+ *   Durable Object を呼ばなくなる（worker/index.ts）。両方とも上限のときもこちら
+ * - 'client': この接続元の分だけが上限。他の接続元は通るので、Worker は覚えない
+ */
+export type BudgetResult = 'ok' | 'client' | 'global'
+
+export function judgeUsage(usage: DailyUsage, limits: DailyLimits): BudgetResult {
+  if (usage.total >= limits.total) return 'global'
+  if (usage.client >= limits.client) return 'client'
+  return 'ok'
 }
 
 /** RPC で受け取った接続元のキーを確かめる。空・長すぎる・文字列でないものは数えない */

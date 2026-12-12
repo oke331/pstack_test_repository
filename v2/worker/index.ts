@@ -15,8 +15,19 @@
 // （/48 が 1 つあれば足り、数分で使い切れる）。使い切られると、他の利用者は UTC 0 時までコメントを受け取れない。
 // それでもよいとしている理由: 困るのは UTC 0 時まで AI コメントが出ないことだけで、ゲーム本体は変わらず動く（AC-9）。
 // 一方で課金・無料枠の超過は、この予算で確実に止まる。
+// IPv6 を /48 で数えない理由: /48 にすると、同じ通信会社から /48 の中の /56・/64 を割り当てられた別の契約者たちを
+// 1 つの接続元にまとめてしまい、1 人が接続元ごとの上限（20 回）を使うと同じ /48 の他の人までコメントを受け取れなくなる。
+// 普通の利用者を巻き込むより、/48 を持つ 1 契約が全体の予算を使い切れることのほうを受け入れる。
+//
+// 全体の予算切れ（Durable Object が 'global' を返した）は、その UTC の日のうち isolate のメモリに覚え、
+// 残りのリクエストは Durable Object を呼ばずに 429 を返す（予算切れの後も全員が 1 つのインスタンスに集まらないように）。
+// 接続元ごとの上限（'client'）は他の接続元に関係ないので覚えない。
+//
+// 開発用のスタブ: var AI_STUB が "true" なら本物の AI を呼ばず、決まった文（STUB_COMMENT）を返す。
+// npm run dev（vite dev）でだけ vite.config.ts が足す。本番の wrangler.jsonc には書かない。
 
 import { ROUNDS_PER_SET, summarize } from '../src/logic'
+import { type BudgetResult, utcDay } from './budget'
 
 // wrangler が Durable Object のクラスを見つけられるよう、入口から export する（wrangler.jsonc の durable_objects）
 export { AiBudget } from './ai-budget'
@@ -27,6 +38,8 @@ export const AI_TIMEOUT_MS = 3_000
 export const MAX_COMMENT_LENGTH = 80
 /** 正しい本文は 100 バイト程度。これを超えるものは読まずに断る。 */
 export const MAX_BODY_BYTES = 1_024
+/** AI_STUB="true"（開発用）のときに返す文。本物の AI は呼ばない */
+export const STUB_COMMENT = '開発用のスタブです。本物の AI は呼んでいません。'
 
 const COMMENT_PATH = '/api/comment'
 /** 日次の予算を数える Durable Object の名前。常に同じ 1 インスタンスを使う */
@@ -45,8 +58,11 @@ interface RateLimiter {
 
 /** AiBudget（worker/ai-budget.ts）のスタブ。RPC なので戻り値は必ず Promise */
 export interface AiBudgetStub {
-  /** clientKey は rateLimitKey() の値。全体と接続元ごとの日次上限を両方確かめて 1 回分を使う */
-  tryConsume(clientKey: string): Promise<boolean>
+  /**
+   * clientKey は rateLimitKey() の値。全体と接続元ごとの日次上限を両方確かめて 1 回分を使う。
+   * 使えたら 'ok'、断るときは全体の予算切れなら 'global'、この接続元の分だけなら 'client'
+   */
+  tryConsume(clientKey: string): Promise<BudgetResult>
 }
 
 /** AiBudget の Durable Object 名前空間のうち、使う部分 */
@@ -65,10 +81,12 @@ export interface Env {
   AI_MODEL?: string
   /** 停止スイッチ。"true" のときだけ AI を呼ぶ。それ以外（未設定を含む）は 204 を返して何もしない */
   AI_ENABLED?: string
-  /** 1 日（UTC）に AI を呼んでよい回数（全体）。Durable Object 側で読む（worker/budget.ts の parseDailyLimit） */
+  /** 1 日（UTC）に AI を呼んでよい回数（全体）。0 なら呼ばない。Durable Object 側で読む（worker/budget.ts の parseDailyLimit） */
   AI_DAILY_LIMIT?: string
-  /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。Durable Object 側で読む（parseClientDailyLimit） */
+  /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。0 なら呼ばない。Durable Object 側で読む（parseClientDailyLimit） */
   AI_DAILY_LIMIT_PER_CLIENT?: string
+  /** 開発用。"true" のときだけ本物の AI を呼ばず STUB_COMMENT を返す。vite dev でだけ vite.config.ts が足す */
+  AI_STUB?: string
 }
 
 type ErrorCode =
@@ -227,13 +245,28 @@ async function checkLimit(limiter: RateLimiter, key: string, label: string): Pro
 }
 
 /**
+ * 全体の予算を使い切った UTC の日（YYYY-MM-DD）。isolate のメモリにだけ置き、保存はしない。
+ * isolate ごとに別々なので、各 isolate が 1 回ずつ Durable Object に聞いて覚える。日付が変わると当たらなくなる
+ */
+let exhaustedDay: string | null = null
+
+/** テスト用。覚えている「全体の予算切れの日」を忘れる */
+export function resetBudgetCacheForTesting(): void {
+  exhaustedDay = null
+}
+
+/**
  * 日次の予算（全体と接続元ごと）から 1 回分を使う。通せるなら null、断るなら応答を返す。
- * 失敗したら AI を呼ばずに 502
+ * その日の全体の予算切れを覚えていれば、Durable Object を呼ばずに 429。失敗したら AI を呼ばずに 502
  */
 async function checkBudget(budget: AiBudgetNamespace, clientKey: string): Promise<Response | null> {
+  const today = utcDay(new Date())
+  if (exhaustedDay === today) return error('rate_limited', 429)
   try {
-    const allowed = await budget.get(budget.idFromName(AI_BUDGET_NAME)).tryConsume(clientKey)
-    return allowed ? null : error('rate_limited', 429)
+    const result = await budget.get(budget.idFromName(AI_BUDGET_NAME)).tryConsume(clientKey)
+    if (result === 'ok') return null
+    if (result === 'global') exhaustedDay = today
+    return error('rate_limited', 429)
   } catch (err) {
     console.error('comment: daily budget failed:', errorName(err))
     return error('ai_unavailable', 502)
@@ -317,8 +350,12 @@ async function handleComment(request: Request, env: Env): Promise<Response> {
     (await checkLimit(env.COMMENT_LIMITER, clientKey, 'per-IP')) ?? (await checkBudget(env.AI_BUDGET, clientKey))
   if (limited !== null) return limited
 
+  // AI の呼び出しが失敗しても（502）、使った 1 回分は予算に返さない。
+  // 理由: 失敗する前に Workers AI 側で Neurons を使っている場合がある（タイムアウト・途中で切れた応答など）。
+  // また返すと、わざと失敗させる呼び出し（例: 3 秒で打ち切られる重い要求）を繰り返して上限を超えて AI を呼べてしまう。
+  // 返さないことで、AI を呼んだ回数が必ず上限以下に収まる
   try {
-    const comment = await generateComment(env, times)
+    const comment = env.AI_STUB === 'true' ? STUB_COMMENT : await generateComment(env, times)
     if (comment === null) {
       console.error('comment: AI returned no usable text')
       return error('ai_unavailable', 502)

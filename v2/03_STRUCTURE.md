@@ -20,11 +20,11 @@ v2/
 ├── package.json
 ├── package-lock.json              # コミットする
 ├── tsconfig.json                  # strict
-├── vite.config.ts                 # React
+├── vite.config.ts                 # React と @cloudflare/vite-plugin。vite dev でだけ AI_STUB を足す
 ├── vitest.config.ts
 ├── playwright.config.ts
 ├── wrangler.jsonc                 # Workers の設定（静的アセット dist、AI・ratelimits・Durable Object バインディング、var）
-├── .dev.vars.example              # 項目名のみ（var 4 つ。コメントで書く）
+├── .dev.vars.example              # 項目名のみ（var 4 つと開発用の AI_STUB。コメントで書く）
 ├── index.html                     # Vite のエントリ
 ├── statechart/                    # v1 の feat/logic から流用（TLA+ 仕様と chart.mmd）
 ├── src/
@@ -54,6 +54,7 @@ v2/
 │   ├── comment.test.ts            # 【任意】Worker の検査・回数制限・失敗時の挙動（AI は差し替える）
 │   ├── ai-budget.test.ts          # 【任意】日次予算（AiBudget・budget.ts）
 │   ├── api-comment.test.ts        # 【任意】画面側の fetchComment
+│   ├── vite-config.test.ts        # 【任意】vite dev でだけ AI_STUB を足すこと
 │   ├── AiComment.test.tsx         # 【任意】AiComment の表示と aria-live
 │   └── stubs/                     # vitest 用の `cloudflare:workers`・SQLite の差し替え
 └── e2e/
@@ -71,8 +72,8 @@ v2/
 | `src/App.tsx` | `pointerdown`・`keydown` を `useGame` に流し、`Stage` と `ResultPanel` を切り替える | なし | 5章 |
 | `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
 | `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `fetch`（`/api/comment` を振り分け）、`AiBudget`（再 export） | 9章 |
-| `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.tryConsume()` | 9章 |
-| `worker/budget.ts` | 【任意】日次予算の計算（純粋関数） | `DEFAULT_AI_DAILY_LIMIT`、`DEFAULT_AI_DAILY_LIMIT_PER_CLIENT`、`parseDailyLimit`、`parseClientDailyLimit`、`utcDay`、`canConsume`、`isValidClientKey` | 9章 |
+| `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.tryConsume()`（`'ok' \| 'client' \| 'global'` を返す） | 9章 |
+| `worker/budget.ts` | 【任意】日次予算の計算（純粋関数） | `DEFAULT_AI_DAILY_LIMIT`、`DEFAULT_AI_DAILY_LIMIT_PER_CLIENT`、`parseDailyLimit`、`parseClientDailyLimit`、`utcDay`、`judgeUsage`、`BudgetResult`、`isValidClientKey` | 9章 |
 
 - 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
 - `components/*` は `logic`・`timer`・`storage` を直接呼ばない。`useGame` の返り値だけを受け取る。
@@ -141,7 +142,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
 | Dependabot | `.github/dependabot.yml` に npm（ディレクトリ `/v2`）と github-actions（ディレクトリ `/`）、weekly。`@cloudflare/vite-plugin` のメジャー更新は除外する（2.x は `wrangler.jsonc` を読まないため） |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
-| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。var `AI_ENABLED` が `"true"` 以外なら 204 を返す |
+| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。どちらも `"0"` なら AI を呼ばない。全体の予算切れはその日のうち isolate のメモリに覚え、Durable Object を呼ばずに 429。AI を止める主な手段は var `AI_ENABLED`（`"true"` 以外なら 204）。`npm run dev` は既定でスタブ（`AI_STUB`、仕様 10章） |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
 

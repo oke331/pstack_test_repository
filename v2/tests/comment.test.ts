@@ -6,6 +6,8 @@ import worker, {
   MAX_COMMENT_LENGTH,
   AiBudget,
   rateLimitKey,
+  resetBudgetCacheForTesting,
+  STUB_COMMENT,
   type AiBudgetStub,
   type Env,
 } from '../worker/index'
@@ -24,7 +26,7 @@ function aiReply(content: unknown, finishReason = 'stop') {
 function makeEnv(overrides: Partial<Env> = {}) {
   const run = vi.fn<Env['AI']['run']>(async () => aiReply('徐々にタイムが縮まっていて素晴らしいです。'))
   const limit = vi.fn<Env['COMMENT_LIMITER']['limit']>(async () => ({ success: true }))
-  const tryConsume = vi.fn<AiBudgetStub['tryConsume']>(async () => true)
+  const tryConsume = vi.fn<AiBudgetStub['tryConsume']>(async () => 'ok')
   const idFromName = vi.fn<Env['AI_BUDGET']['idFromName']>(() => 'budget-id')
   const getBudget = vi.fn<Env['AI_BUDGET']['get']>(() => ({ tryConsume }))
   const assetsFetch = vi.fn<Env['ASSETS']['fetch']>(async () => new Response('asset'))
@@ -96,6 +98,8 @@ async function call(request: Request, env: Env) {
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  // 「その日の全体の予算切れ」は isolate のメモリに残るので、テストごとに忘れさせる
+  resetBudgetCacheForTesting()
 })
 
 afterEach(() => {
@@ -517,13 +521,27 @@ describe('POST /api/comment: 日次の予算（Durable Object AI_BUDGET）', () 
     expect(tryConsume).toHaveBeenCalledWith(key)
   })
 
-  it('予算を使い切っていたら 429（IP ごとと同じ本文）を返し、AI を呼ばない', async () => {
-    const { env, run, tryConsume } = makeEnv()
-    tryConsume.mockResolvedValue(false)
-    const res = await call(post({ times: TIMES }), env)
-    expect(res.status).toBe(429)
-    expect(res.json).toEqual({ error: 'rate_limited' })
-    expect(run).not.toHaveBeenCalled()
+  it.each([['client'], ['global']] as const)(
+    '予算を使い切っていたら（%s）429（IP ごとと同じ本文）を返し、AI を呼ばない',
+    async (reason) => {
+      const { env, run, tryConsume } = makeEnv()
+      tryConsume.mockResolvedValue(reason)
+      const res = await call(post({ times: TIMES }), env)
+      expect(res.status).toBe(429)
+      expect(res.json).toEqual({ error: 'rate_limited' })
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+
+  it('AI の呼び出しが失敗しても、使った 1 回分は返さない（予算に対して呼ぶのは tryConsume の 1 回だけ）', async () => {
+    const run = vi.fn<Env['AI']['run']>(async () => {
+      throw new Error('AI down')
+    })
+    const { env, tryConsume, getBudget } = makeEnv({ AI: { run } })
+    expect((await call(post({ times: TIMES }), env)).status).toBe(502)
+    expect(tryConsume).toHaveBeenCalledOnce()
+    // スタブに tryConsume 以外の口（払い戻しなど）を求めない
+    expect(Object.keys(getBudget.mock.results[0]!.value as object)).toEqual(['tryConsume'])
   })
 
   it('Durable Object の呼び出しが失敗したら AI を呼ばずに 502（詳細は返さない）', async () => {
@@ -624,5 +642,86 @@ describe('POST /api/comment: AI 呼び出しの中断', () => {
     const { env, run } = makeEnv()
     await call(post({ times: TIMES }), env)
     expect(run.mock.calls[0]?.[2]?.signal?.aborted).toBe(false)
+  })
+})
+
+describe('POST /api/comment: その日の全体の予算切れを isolate のメモリに覚える', () => {
+  it('Durable Object が全体の予算切れ（global）を返したら、同じ UTC の日の残りは Durable Object を呼ばずに 429', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { env, run, tryConsume, idFromName } = makeEnv()
+    tryConsume.mockResolvedValue('global')
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+    expect(tryConsume).toHaveBeenCalledOnce()
+
+    vi.setSystemTime(new Date('2026-12-12T23:59:59Z'))
+    const res = await call(post({ times: TIMES }, { 'CF-Connecting-IP': '198.51.100.1' }), env)
+    expect(res.status).toBe(429)
+    expect(res.json).toEqual({ error: 'rate_limited' })
+    expect(tryConsume).toHaveBeenCalledOnce()
+    expect(idFromName).toHaveBeenCalledOnce()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('UTC の日付が変わったら、もう一度 Durable Object に聞く', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T23:59:59Z') })
+    const { env, run, tryConsume } = makeEnv()
+    tryConsume.mockResolvedValueOnce('global')
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(tryConsume).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledOnce()
+  })
+
+  it('接続元ごとの上限（client）では覚えない。他の接続元は Durable Object に聞く', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { env, tryConsume } = makeEnv()
+    tryConsume.mockResolvedValueOnce('client')
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+    expect((await call(post({ times: TIMES }, { 'CF-Connecting-IP': '198.51.100.1' }), env)).status).toBe(200)
+    expect(tryConsume).toHaveBeenCalledTimes(2)
+  })
+
+  it('Durable Object の呼び出しが失敗したときは覚えない', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { env, tryConsume } = makeEnv()
+    tryConsume.mockRejectedValueOnce(new Error('budget down'))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(502)
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(tryConsume).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('POST /api/comment: 開発用のスタブ（AI_STUB）', () => {
+  it('AI_STUB が "true" なら本物の AI を呼ばず、決まったコメントを 200 で返す', async () => {
+    const { env, run } = makeEnv({ AI_STUB: 'true' })
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(200)
+    expect(res.json).toEqual({ comment: STUB_COMMENT })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('スタブは画面に出せる長さ（80 文字以内）の空でない文', () => {
+    expect(STUB_COMMENT.trim()).not.toBe('')
+    expect(Array.from(STUB_COMMENT).length).toBeLessThanOrEqual(MAX_COMMENT_LENGTH)
+  })
+
+  it('スタブでも検査・回数制限・日次の予算はそのまま通す（ローカルで流れを確かめられる）', async () => {
+    const { env, limit, tryConsume } = makeEnv({ AI_STUB: 'true' })
+    await call(post({ times: TIMES }), env)
+    expect(limit).toHaveBeenCalledOnce()
+    expect(tryConsume).toHaveBeenCalledOnce()
+  })
+
+  it('スタブでも停止スイッチ（AI_ENABLED）が優先する', async () => {
+    const { env } = makeEnv({ AI_STUB: 'true', AI_ENABLED: 'false' })
+    expect((await call(post({ times: TIMES }), env)).status).toBe(204)
+  })
+
+  it.each([[undefined], [''], ['false'], ['TRUE'], ['1']])('AI_STUB が %j なら本物の AI を呼ぶ', async (value) => {
+    const { env, run } = makeEnv({ AI_STUB: value })
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(run).toHaveBeenCalledOnce()
   })
 })

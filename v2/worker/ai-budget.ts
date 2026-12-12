@@ -4,12 +4,12 @@
 // 全体の上限に加えて、接続元ごとの 1 日の上限もここで数える（1 つの接続元が全体の予算を使い切れないように）。
 
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers'
-import { canConsume, isValidClientKey, parseClientDailyLimit, parseDailyLimit, utcDay } from './budget'
+import { type BudgetResult, isValidClientKey, judgeUsage, parseClientDailyLimit, parseDailyLimit, utcDay } from './budget'
 
 export interface AiBudgetEnv {
-  /** 1 日（UTC）に AI を呼んでよい回数（全体）。正の整数でなければ既定値 2000 */
+  /** 1 日（UTC）に AI を呼んでよい回数（全体）。0 なら呼ばない。0 以上の整数でなければ既定値 2000 */
   AI_DAILY_LIMIT?: string
-  /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。正の整数でなければ既定値 20 */
+  /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。0 なら呼ばない。0 以上の整数でなければ既定値 20 */
   AI_DAILY_LIMIT_PER_CLIENT?: string
 }
 
@@ -29,12 +29,14 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
   }
 
   /**
-   * 今日の枠から 1 回分を使う。全体と clientKey の分の両方を 1 増やせたら true。
-   * どちらかが上限に達していたら false を返し、どちらも増やさない。
+   * 今日の枠から 1 回分を使う。全体と clientKey の分の両方を 1 増やせたら 'ok'。
+   * どちらかが上限に達していたら、どちらの上限か（'global' か 'client'）を返し、どちらも増やさない。
    * 同期の SQL だけを 1 つのトランザクションで実行するので、途中に他の呼び出しが割り込まず、片方だけ増えることもない。
+   * 戻り値を理由付きにしただけで、保存する表（SCHEMA）は変えていない。
    */
-  async tryConsume(clientKey: string): Promise<boolean> {
-    if (!isValidClientKey(clientKey)) return false
+  async tryConsume(clientKey: string): Promise<BudgetResult> {
+    // 不正なキーは、その接続元の問題として断る（全体の予算切れとして Worker に覚えさせない）
+    if (!isValidClientKey(clientKey)) return 'client'
     const limits = {
       total: parseDailyLimit(this.env.AI_DAILY_LIMIT),
       client: parseClientDailyLimit(this.env.AI_DAILY_LIMIT_PER_CLIENT),
@@ -51,7 +53,8 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
         sql
           .exec<CountRow>('SELECT count FROM usage_by_client WHERE day = ? AND client = ?', today, clientKey)
           .toArray()[0]?.count ?? 0
-      if (!canConsume({ total, client }, limits)) return false
+      const result = judgeUsage({ total, client }, limits)
+      if (result !== 'ok') return result
 
       sql.exec(
         'INSERT INTO usage_total (day, count) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET count = count + 1',
@@ -62,7 +65,7 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
         today,
         clientKey,
       )
-      return true
+      return 'ok'
     })
   }
 }
