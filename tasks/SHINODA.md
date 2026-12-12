@@ -20,7 +20,7 @@
 
 ## 完了条件
 
-1. `node --test` が通る
+1. `node --test tests/*.test.js` が通る
 2. `feat/logic` を push して PR を出す
 
 ## 振り返りで話すこと

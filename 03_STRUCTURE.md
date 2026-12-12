@@ -55,7 +55,7 @@ reaction-game/
 |---|---|---|---|---|
 | 開始前 | — | — | — | このフォルダを main に最初のコミットとして入れ、3人を Collaborator に招待する |
 | 0〜13分 | `feat/logic` で `tests/logic.test.js` を先に書き、`logic.js` を実装する | `feat/timer` で `tests/timer.test.js` を書き、`timer.js` を実装する | `feat/storage` で `tests/storage.test.js` を先に書き、`storage.js` を実装する | `feat/ui` で `index.html`・`style.css`・`app.js` を実装する |
-| 13〜15分 | `node --test` を通し、PR を出す | 同左 | 同左 | 自分の PR を出す |
+| 13〜15分 | `node --test tests/*.test.js` を通し、PR を出す | 同左 | 同左 | 自分の PR を出す |
 | 15〜20分 | 統合の確認に加わる | 同左 | 同左 | 4つの PR を main にマージし、`index.html` を開いて V-1〜V-7 を全員で確かめる |
 
 - PR のマージ順は問わない。

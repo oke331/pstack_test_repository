@@ -19,7 +19,7 @@
 - ES モジュール（`import` / `export`）にしない。`index.html` を `file://` で直接開いても動かすため。各ファイルの関数・定数はグローバルに置き、`app.js` から呼ぶ。
 - 読み込んだファイルはトップレベルの名前を共有する。同じ名前の `const` や関数をファイル間で重ねない（後から読んだファイルが読み込みエラーになる）。
 - 各ファイルの関数名・引数・戻り値・定数名は、ファイル内の JSDoc を4人の約束とする。変えるときは全員に相談する。
-- `logic.js`・`timer.js`・`storage.js` は、末尾で `module.exports` に公開する（`typeof module !== 'undefined'` のときだけ）。テストは `tests/<ファイル名>.test.js` に置き、`node --test` で実行する。
+- `logic.js`・`timer.js`・`storage.js` は、末尾で `module.exports` に公開する（`typeof module !== 'undefined'` のときだけ）。テストは `tests/<ファイル名>.test.js` に置き、`node --test tests/*.test.js` で実行する。
 - `logic.js` は DOM・タイマー・`localStorage` に触らない。`timer.js` の `randomDelay(random)` と `storage.js` の `loadBest(storage)`・`saveBest(best, storage)` は、テストで差し替えられるよう乱数関数・保存先を引数で受け取る（省略時は `Math.random`・`window.localStorage`）。
 
 ## 2. 状態遷移（FR-1〜FR-6, FR-8）

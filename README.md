@@ -28,7 +28,7 @@
 1. 自分の担当ファイル以外は触りません。
 2. 各ファイルの JSDoc に書かれた約束（関数名・引数・戻り値）は変えません。変えたいときは全員に相談します。
 3. ブランチは `origin/main` から切ります（例: `git fetch origin && git switch -c feat/logic origin/main`）。
-4. テストは `node --test` で実行します。
+4. テストは `node --test tests/*.test.js` で実行します。
 5. ゲームは `index.html` をブラウザで直接開いて遊びます（サーバーは不要です）。
 
 ## ファイル構成
