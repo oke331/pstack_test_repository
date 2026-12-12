@@ -1,6 +1,6 @@
 // 動く環境の違い（V-7 localStorage なし・V-8 ダーク配色・V-9 375px 幅）。
 import type { Page } from '@playwright/test'
-import { expect, expectPhase, fixRandom, playSet, roundLabel, ROUNDS_PER_SET, STORAGE_KEY, test } from './fixtures'
+import { expect, expectPhase, fixRandom, playSet, pressButton, roundLabel, ROUNDS_PER_SET, STORAGE_KEY, test } from './fixtures'
 
 /** ベスト記録の行（「ベスト平均: N ms」「ベスト最速: N ms」） */
 const bestRows = (page: Page) => page.getByText(/^ベスト/)
@@ -29,7 +29,7 @@ test.describe('V-7 localStorage が使えない', () => {
     await expect(page.getByText(/^最速: \d+ ms$/)).toBeVisible()
     // 保存に失敗したので、今回の記録をベストとしても出さない（仕様 8 章）
     await expect(bestRows(page)).toHaveCount(0)
-    await press()
+    await pressButton(page, 'もう一度', hasTouch)
     await expectPhase(playArea, 'waiting')
     await expect(roundLabel(page, 1)).toBeVisible()
   })

@@ -8,7 +8,7 @@ import { useAiComment } from './hooks/useAiComment'
 import { useGame } from './hooks/useGame'
 import type { Phase } from './logic'
 
-/** この状態での入力は START、それ以外は PRESS（5章） */
+/** この状態での入力（キー・ボタン）は START、それ以外は PRESS（5章）。画面へのタップはこの状態では受けない */
 const START_PHASES: ReadonlySet<Phase> = new Set<Phase>(['idle', 'finished'])
 
 const SPACE = ' '
@@ -61,9 +61,11 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleInput])
 
-  // ボタンは自分の pointerdown で stopPropagation するので、ここには届かない（二重に START しない）
+  // 画面へのタップは PRESS だけ。idle・finished では受けず、新しいセットはボタン（click）とキーで始める。
+  // 1 画面に収まらないときに、スクロールを始めた指で START しないため（スクロールかどうかは pointerdown の時点では分からない）
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.isPrimary) handleInput(event.timeStamp)
+    if (!event.isPrimary || START_PHASES.has(state.phase)) return
+    press(event.timeStamp)
   }
 
   return (
