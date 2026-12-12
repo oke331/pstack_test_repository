@@ -41,7 +41,9 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
   /**
    * 旧版 Worker 向けの口。使えたときだけ true、断るときは false（consume と同じ数を使う）。
    * 段階的デプロイの間、旧版 Worker は新版のこの Durable Object を呼んで戻り値を真偽で読むので、
-   * ここで文字列（'client' / 'global'）を返すと真とみなされて予算を無視される。だから boolean のまま残す
+   * ここで文字列（'client' / 'global'）を返すと真とみなされて予算を無視される。だから boolean のまま残す。
+   * 新版 Worker も、consume の無い旧版のこの Durable Object に当たったときだけ呼ぶ（index.ts の consumeBudget）。
+   * 消してよいのは、すべての Worker が consume を呼ぶ版になってから 1 回リリースした後（03_STRUCTURE.md）
    */
   async tryConsume(clientKey: string): Promise<boolean> {
     return this.#consumeSync(clientKey) === 'ok'

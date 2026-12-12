@@ -12,7 +12,7 @@ import worker, {
 } from '../worker/index'
 import * as workerEntry from '../worker/index'
 import { AiBudget as AiBudgetClass } from '../worker/ai-budget'
-import { resetBudgetCacheForTesting } from '../worker/budget-cache'
+import { GLOBAL_EXHAUSTED_TTL_MS, resetBudgetCacheForTesting } from '../worker/budget-cache'
 
 const TIMES = [312, 287, 265, 251, 240]
 const ORIGIN = 'https://example.test'
@@ -44,6 +44,11 @@ function makeEnv(overrides: Partial<Env> = {}) {
     ...overrides,
   }
   return { env, run, limit, consume, legacyTryConsume, idFromName, getBudget, assetsFetch }
+}
+
+/** workerd が RPC の相手に無いメソッドを呼んだときに投げる例外（wrangler dev で実測した形） */
+function missingRpcMethod(name: string): TypeError {
+  return new TypeError(`The RPC receiver does not implement the method "${name}".`)
 }
 
 function post(body: unknown, headers: Record<string, string> = {}) {
@@ -578,14 +583,15 @@ describe('POST /api/comment: 日次の予算（Durable Object AI_BUDGET）', () 
     },
   )
 
-  it('Durable Object の呼び出しが失敗したら AI を呼ばずに 502（詳細は返さない）', async () => {
-    const { env, run, consume } = makeEnv()
+  it('Durable Object の呼び出しが失敗したら AI を呼ばずに 502（詳細は返さない。旧版向けの tryConsume にも回さない）', async () => {
+    const { env, run, consume, legacyTryConsume } = makeEnv()
     consume.mockRejectedValue(new Error('budget down: secret-detail'))
     const res = await call(post({ times: TIMES }), env)
     expect(res.status).toBe(502)
     expect(res.json).toEqual({ error: 'ai_unavailable' })
     expect(res.text).not.toContain('secret-detail')
     expect(run).not.toHaveBeenCalled()
+    expect(legacyTryConsume).not.toHaveBeenCalled()
   })
 
   it('スタブの取得が同期的に例外を投げても 502 で、AI を呼ばない', async () => {
@@ -683,15 +689,80 @@ describe('POST /api/comment: AI 呼び出しの中断', () => {
   })
 })
 
-describe('POST /api/comment: その日の全体の予算切れを isolate のメモリに覚える', () => {
-  it('Durable Object が全体の予算切れ（global）を返したら、同じ UTC の日の残りは Durable Object を呼ばずに 429', async () => {
+describe('POST /api/comment: 段階的デプロイで旧版の Durable Object（consume が無い）に当たったとき', () => {
+  it('consume が「メソッドが無い」で失敗したら tryConsume に回し、true なら AI を呼ぶ', async () => {
+    const { env, run, consume, legacyTryConsume } = makeEnv()
+    consume.mockRejectedValue(missingRpcMethod('consume'))
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(200)
+    expect(consume).toHaveBeenCalledOnce()
+    expect(legacyTryConsume).toHaveBeenCalledOnce()
+    expect(legacyTryConsume).toHaveBeenCalledWith('203.0.113.7')
+    expect(run).toHaveBeenCalledOnce()
+  })
+
+  it('tryConsume が false なら 429。理由が分からないので全体の予算切れとしては覚えない', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { env, run, consume, legacyTryConsume } = makeEnv()
+    consume.mockRejectedValue(missingRpcMethod('consume'))
+    legacyTryConsume.mockResolvedValueOnce(false)
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(429)
+    expect(res.json).toEqual({ error: 'rate_limited' })
+    expect(run).not.toHaveBeenCalled()
+
+    // 次のリクエストはまた Durable Object に聞く（'global' として覚えていない）
+    expect((await call(post({ times: TIMES }, { 'CF-Connecting-IP': '198.51.100.1' }), env)).status).toBe(200)
+    expect(consume).toHaveBeenCalledTimes(2)
+    expect(legacyTryConsume).toHaveBeenCalledTimes(2)
+  })
+
+  it('tryConsume が true 以外（想定外の値）なら通さない', async () => {
+    const { env, run, consume, legacyTryConsume } = makeEnv()
+    consume.mockRejectedValue(missingRpcMethod('consume'))
+    legacyTryConsume.mockResolvedValueOnce('ok' as unknown as boolean)
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('tryConsume も失敗したら AI を呼ばずに 502（1 リクエストで回すのは 1 回だけ）', async () => {
+    const { env, run, consume, legacyTryConsume } = makeEnv()
+    consume.mockRejectedValue(missingRpcMethod('consume'))
+    legacyTryConsume.mockRejectedValue(new Error('budget down'))
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(502)
+    expect(res.json).toEqual({ error: 'ai_unavailable' })
+    expect(consume).toHaveBeenCalledOnce()
+    expect(legacyTryConsume).toHaveBeenCalledOnce()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['別のメソッドが無い', missingRpcMethod('other')],
+    ['文言の違う TypeError', new TypeError('Cannot read properties of undefined')],
+    ['TypeError ではない同じ文言', new Error('The RPC receiver does not implement the method "consume".')],
+  ])('「consume が無い」以外の失敗（%s）は tryConsume に回さず 502', async (_label, err) => {
+    const { env, run, consume, legacyTryConsume } = makeEnv()
+    consume.mockRejectedValue(err)
+    expect((await call(post({ times: TIMES }), env)).status).toBe(502)
+    expect(legacyTryConsume).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/comment: 全体の予算切れを isolate のメモリに短い間だけ覚える', () => {
+  it('覚える長さは 60 秒（名前付きの定数）', () => {
+    expect(GLOBAL_EXHAUSTED_TTL_MS).toBe(60_000)
+  })
+
+  it('Durable Object が全体の予算切れ（global）を返したら、覚えている間は Durable Object を呼ばずに 429', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
     const { env, run, consume, idFromName } = makeEnv()
     consume.mockResolvedValue('global')
     expect((await call(post({ times: TIMES }), env)).status).toBe(429)
     expect(consume).toHaveBeenCalledOnce()
 
-    vi.setSystemTime(new Date('2026-12-12T23:59:59Z'))
+    vi.setSystemTime(new Date(Date.parse('2026-12-12T10:00:00Z') + GLOBAL_EXHAUSTED_TTL_MS - 1))
     const res = await call(post({ times: TIMES }, { 'CF-Connecting-IP': '198.51.100.1' }), env)
     expect(res.status).toBe(429)
     expect(res.json).toEqual({ error: 'rate_limited' })
@@ -700,7 +771,30 @@ describe('POST /api/comment: その日の全体の予算切れを isolate のメ
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('UTC の日付が変わったら、もう一度 Durable Object に聞く', async () => {
+  it('覚える長さを過ぎたら、同じ UTC の日でももう一度 Durable Object に聞く', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { env, run, consume } = makeEnv()
+    consume.mockResolvedValueOnce('global')
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+
+    vi.setSystemTime(new Date(Date.parse('2026-12-12T10:00:00Z') + GLOBAL_EXHAUSTED_TTL_MS))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(consume).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledOnce()
+  })
+
+  it('時計が覚えた時刻より前に戻ったら、覚えた値を使わずに Durable Object に聞く', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
+    const { env, consume } = makeEnv()
+    consume.mockResolvedValueOnce('global')
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+
+    vi.setSystemTime(new Date('2026-12-12T09:59:59Z'))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(consume).toHaveBeenCalledTimes(2)
+  })
+
+  it('覚える長さの内でも、UTC の日付が変わったらもう一度 Durable Object に聞く', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T23:59:59Z') })
     const { env, run, consume } = makeEnv()
     consume.mockResolvedValueOnce('global')
