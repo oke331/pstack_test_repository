@@ -8,7 +8,7 @@
 
 4モデルに同じ入力を3回ずつ送って比べました。gemma-4 は、記録が縮んでいる流れを読んだ自然な日本語を返しました。1回あたり約 1.7 Neurons で4モデル中もっとも安く、応答は 1.6〜1.8 秒でした。
 
-回数制限は自作しません。Pages Functions のままなら AI Gateway と無料枠で、Workers に切り替えるなら Rate Limiting バインディングも使えます。どちらにするかはチームで決める必要があります（6章）。
+回数制限は自作しません。構成を Pages から Workers（静的アセット付き）に切り替えることに決めたので、Rate Limiting バインディングで利用者ごとに制限し、1日の総量は無料枠で止めます（6章）。
 
 ---
 
@@ -214,7 +214,7 @@ v2 の AI コメントで、自作せずに既製品で済ませられる部分�
 - AI Gateway をバインディングから使う方法: https://developers.cloudflare.com/ai-gateway/integrations/worker-binding-methods/
 - WAF の Rate Limiting ルール: https://developers.cloudflare.com/waf/rate-limiting-rules/
 
-**選択肢は2つです。** どちらにするかは、構成（仕様書 1章・未決 5）にかかわるので、チームで決める必要があります。
+**2. の Workers への切り替えに決めました（2026-12-12）。** 仕様書もこの方針に合わせて直してあります。比べた選択肢は次の2つです。
 
 1. **Pages Functions のまま進める。** AI Gateway で全体の回数に上限をかけ、1日の上限は無料枠に任せます。利用者ごとの制限はかけません。自作するコードはありません。小さなゲームならこれで足りる見込みです。
 2. **Workers（静的アセット付き）に切り替える。** Rate Limiting バインディングで利用者ごとの制限もかけられます。Cloudflare は、新しく作る React アプリには Pages ではなく Workers を勧めています（Pages の React ガイドは Workers のガイドへ案内しています）。v2 の雛形はまだ作られていないので、切り替えるなら今が一番安く済みます。
@@ -262,9 +262,9 @@ v2 の AI コメントで、自作せずに既製品で済ませられる部分�
 |---|---|---|
 | AI モデル | 既製品 | Workers AI の `@cf/google/gemma-4-26b-a4b-it` |
 | AI の呼び出し | 既製品（公式の例を写す） | `env.AI.run()` と `messages`。公式の始め方の例と、今回の試験用 Worker |
-| 雛形・型 | 既製品 | Workers なら `npm create cloudflare@latest -- --framework=react`。Pages なら公式の `PagesFunction<Env>`。どちらも型は `npx wrangler types` |
-| 全体の回数制限 | 既製品 | AI Gateway の回数制限 |
-| 利用者ごとの回数制限 | 既製品（Workers に切り替える場合だけ） | Rate Limiting バインディング。Pages のままならかけない |
+| 雛形・型 | 既製品 | `npm create cloudflare@latest -- --framework=react`（React + Vite + `worker/index.ts`）。型は `npx wrangler types` |
+| 全体の回数制限 | 既製品（必要になったら） | AI Gateway の回数制限。まずは無料枠で止める形で足りる見込み |
+| 利用者ごとの回数制限 | 既製品 | Rate Limiting バインディング（Workers に切り替えたので使える） |
 | 1日の上限 | 既製品 | Workers AI の無料枠（無料プランの場合） |
 | 呼び出しのログ・利用状況 | 既製品 | AI Gateway のログとグラフ |
 | 入力の検査（`times` が整数5個、0〜10000） | 自作（数行） | なし。ライブラリは足さない |
