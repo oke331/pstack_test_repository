@@ -1,6 +1,7 @@
 /// <reference types="node" />
 // E2E（02_SPECIFICATION.md 11章 V-1〜V-12）。本番ビルドを vite preview で配信して試す。
 // CF_PLUGIN=off: Cloudflare の Vite プラグインは認証情報を要るため外す。/api/comment はテスト側で差し替える。
+// 環境変数は webServer.env で渡す（コマンドに `VAR=値` と書くと POSIX シェル前提になり、Windows の cmd で動かない）。
 import { defineConfig, devices } from '@playwright/test'
 
 const PORT = 4173
@@ -24,7 +25,8 @@ export default defineConfig({
     { name: 'pixel', use: { ...devices['Pixel 7'] } },
   ],
   webServer: {
-    command: `CF_PLUGIN=off npm run build && CF_PLUGIN=off npx vite preview --port ${PORT} --strictPort`,
+    command: `npm run build && npx vite preview --port ${PORT} --strictPort`,
+    env: { CF_PLUGIN: 'off' },
     url: BASE_URL,
     reuseExistingServer: !isCI,
     timeout: 120_000,

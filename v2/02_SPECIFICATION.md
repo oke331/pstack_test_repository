@@ -113,12 +113,13 @@ v1 と同じ。
 
 | 入力 | 動作 |
 |---|---|
-| 画面全体への `pointerdown` | `waiting`・`go`・`roundResult`・`foul` なら PRESS。`idle`・`finished` では何もしない |
-| Space / Enter キー | `idle`・`finished` なら START、それ以外は PRESS。`event.repeat` は無視する（NFR-8） |
-| 「スタート」「もう一度」ボタン | START（`click` で受ける） |
+| 画面全体への `pointerdown` | `waiting`・`go`・`roundResult`・`foul` なら PRESS。`idle`・`finished` では何もしない。左ボタン（`event.button === 0`。タッチ・ペンの主接触も 0）の主ポインター（`event.isPrimary`）だけを受け、右・中クリックは無視する |
+| Space / Enter キー | `idle`・`finished` なら START、それ以外は PRESS。`event.repeat` は無視する（NFR-8）。Ctrl / Alt / Meta を押しながらのキーは無視し、ブラウザ・OS のショートカットに任せる（`preventDefault` もしない）。Shift は受け付ける |
+| 「スタート」「もう一度」ボタン | START（`click` で受ける。ブラウザは左ボタン以外で `click` を出さない） |
 
 - 新しいセットを始める（START）のは、ボタンとキーだけ。`idle`・`finished` の画面は1画面に収まらないことがあり（横向き・文字の拡大）、スクロールを始めた指の `pointerdown` を START と区別できないため、画面へのタップでは始めない。
 - 計測と進行（PRESS）は、反応時間を正しく取るため `pointerdown` の `event.timeStamp` のまま受ける。
+- 結果画面の入力無視: `finished` に入ってから `RESULT_INPUT_GUARD_MS`（500ms、`src/input.ts`）のあいだは、キーと「もう一度」の START を無視する。最終回の連打（キーの押し直しや、出たばかりの「もう一度」に重なったタップ）で、結果画面がすぐ消えないようにするため。時間は、セットを終えた PRESS と START の `event.timeStamp` の差で測る。`idle` の START には設けない。
 - `pointerdown` と `keydown` のハンドラーは、`App.tsx` の最上位の要素に1つずつ置く。
 - ボタンの `pointerdown` が画面全体のハンドラーにも届かないよう、ボタン側で `stopPropagation` を呼ぶ。
 
@@ -234,6 +235,7 @@ v1 と同じ。
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
 | バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`migrations` の `new_sqlite_classes`）を宣言する |
 | 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT` は var。`.dev.vars.example` に項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
+| CSP | `index.html` の `<meta http-equiv="Content-Security-Policy">` で付ける（AI の出力を表示するページの多層防御）。`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`。`style-src` の `'unsafe-inline'` は Mantine が実行時に入れる `<style>` のため。開発サーバーの React Refresh のインラインスクリプトは Vite がこの meta より前に入れるので、`npm run dev` もこのまま動く。E2E が本番ビルドで違反の無いことを確かめる |
 | デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1 |
 
 ## 11. 検証仕様

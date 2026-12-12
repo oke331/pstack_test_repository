@@ -1,13 +1,14 @@
 // E2E の共通部品。どのテストでも /api/comment を差し替え、ページ内の例外があれば失敗にする。
 // 時計（page.clock）は performance.now と requestAnimationFrame を偽装するが event.timeStamp は偽装しない。
 // そのため時計は待機時間の検証（V-1・V-3・V-10）だけに使い、計測するテストは Math.random を固定して実時間で待つ。
+// 本体の定数は src から import する（値を書き写すと、本体を変えたときにずれる）。
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
-import type { Phase } from '../src/logic'
+import { RESULT_INPUT_GUARD_MS } from '../src/input'
+import { ROUNDS_PER_SET, type Phase } from '../src/logic'
+import { STORAGE_KEY } from '../src/storage'
+import { MAX_DELAY_MS, MIN_DELAY_MS } from '../src/timer'
 
-export const STORAGE_KEY = 'reaction-game:best'
-export const ROUNDS_PER_SET = 5
-export const MIN_DELAY_MS = 1000
-export const MAX_DELAY_MS = 4000
+export { RESULT_INPUT_GUARD_MS, ROUNDS_PER_SET, STORAGE_KEY }
 /** 待機タイマーの後、合図までに挟む requestAnimationFrame（偽の時計では 16ms ごと）の余裕 */
 const FRAME_MARGIN_MS = 100
 /** MIN_DELAY_MS の直前。ここまで進めても合図は出ない */
@@ -20,11 +21,16 @@ export const STUB_COMMENT = 'いい反応です！その調子。'
 /** 結果画面の余白など、ボタンでない場所（play-area の左上寄り） */
 const BACKGROUND_POINT = { x: 8, y: 8 }
 
+/** CSP 違反をページから受け取る関数の名前（page.exposeFunction） */
+const CSP_REPORT_BINDING = '__reportCspViolation'
+
 interface Fixtures {
   /** 画面のボタンでない場所を押す。タッチ端末では tap、それ以外は click */
   press: () => Promise<void>
   playArea: Locator
   pageErrors: Error[]
+  /** CSP 違反（securitypolicyviolation）。どのテストでも、終わりに空であることを確かめる */
+  cspViolations: string[]
 }
 
 export const test = base.extend<Fixtures>({
@@ -34,6 +40,21 @@ export const test = base.extend<Fixtures>({
       page.on('pageerror', (error) => errors.push(error))
       await use(errors)
       expect(errors.map(String), 'ページ内で例外が起きていない').toEqual([])
+    },
+    { auto: true },
+  ],
+  cspViolations: [
+    async ({ page }, use) => {
+      const violations: string[] = []
+      await page.exposeFunction(CSP_REPORT_BINDING, (violation: string) => violations.push(violation))
+      await page.addInitScript((binding) => {
+        document.addEventListener('securitypolicyviolation', (event) => {
+          const report = (window as unknown as Record<string, (violation: string) => void>)[binding]
+          report?.(`${event.effectiveDirective} ${event.blockedURI}`)
+        })
+      }, CSP_REPORT_BINDING)
+      await use(violations)
+      expect(violations, 'CSP 違反が起きていない').toEqual([])
     },
     { auto: true },
   ],
@@ -117,6 +138,8 @@ export async function playSet(page: Page, playArea: Locator, press: () => Promis
   await expect(page.getByRole('heading', { name: '結果' })).toBeVisible()
   const listed = (await page.getByRole('listitem').allInnerTexts()).map(parseMs)
   expect(listed.slice(0, ROUNDS_PER_SET - 1)).toEqual(times)
+  // 結果画面に入った直後は「もう一度」とキーを受けない（仕様 5 章）。呼び出し側がすぐ押せるよう、その時間を待ってから返す
+  await page.waitForTimeout(RESULT_INPUT_GUARD_MS)
   return { times: listed }
 }
 

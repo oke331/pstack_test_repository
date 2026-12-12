@@ -10,7 +10,8 @@ interface ResultPanelProps {
   readonly best: Best
   /** AI のひとことの状態。none ならコメント欄を出さない */
   readonly comment: AiCommentState
-  readonly onRestart: () => void
+  /** at は click の event.timeStamp（結果画面に入った直後の連打を見分けるため） */
+  readonly onRestart: (at: number) => void
 }
 
 export function ResultPanel({ times, summary, best, comment, onRestart }: ResultPanelProps) {
@@ -50,7 +51,7 @@ export function ResultPanel({ times, summary, best, comment, onRestart }: Result
               ),
             )}
           </Stack>
-          <Button size="lg" onPointerDown={(event) => event.stopPropagation()} onClick={onRestart}>
+          <Button size="lg" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => onRestart(event.timeStamp)}>
             もう一度
           </Button>
         </Stack>
