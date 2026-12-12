@@ -97,9 +97,9 @@ FR-1〜FR-8 は v1 と同じ ID・同じ内容とする（対応関係を保つ�
 | # | 事項 | 候補・進め方 |
 |---|---|---|
 | 1 | Workers AI のモデル名 | **決定**: `@cf/google/gemma-4-26b-a4b-it`。推論を切る `chat_template_kwargs: { enable_thinking: false }` を必ず付ける（付けないと本文が空になる）。4モデルを日本語で比べた結果は `notes/ai-model-selection.md`。モデル名は環境変数 `AI_MODEL` で差し替えられる形にする |
-| 2 | 回数制限の方式と値 | **方式は決定**: Workers の `ratelimits` バインディングで利用者（IP）ごとに制限し、1日の総量は Workers AI の無料枠（1日 10,000 Neurons。gemma-4 で約 5,800 回）で止める。自作のカウンター（KV など）は使わない。具体的な値は未決。有料プランだと無料枠を超えても止まらないので、プランを確かめる |
+| 2 | 回数制限の方式と値 | **決定（2026-12-12 改定）**: 利用者ごとは Workers の `ratelimits` バインディングで IP（IPv6 は /64）ごとに **60 秒あたり 5 回**まで。全体は Durable Object（`AiBudget`）で1日の回数を正確に数え、`AI_DAILY_LIMIT`（既定 2000 回 ≒ 3,400 Neurons。無料枠の 1日 10,000 Neurons に収まる）で止める。`ratelimits` は拠点ごとに数えるため全体の上限にならないことがレビューで分かり、KV などの近似カウンターも使わずに Durable Object にした。さらに、1 つの IP で全体を使い切れないよう、接続元ごとの 1 日の上限 `AI_DAILY_LIMIT_PER_CLIENT`（既定 20 回）を同じ Durable Object で数える。止める手段として var `AI_ENABLED` を置き、`"true"` 以外なら Worker は 204 を返し、画面は何も出さない。有料プランだと無料枠を超えても止まらないため、SHINODA がプラン（無料か有料か）を確かめるまで、本番は `AI_ENABLED=false` で動かす |
 | 3 | Mantine などの版 | 初期化のときに固定する |
 | 4 | CI | 共通の Reusable Workflowを使うか、`ci.yml` に直接書くか |
-| 5 | デプロイの起動 | 手動の `wrangler deploy` か、Git 連携による自動デプロイか |
+| 5 | デプロイの起動 | **決定（暫定）**: 当面は SHINODA が `main` のクリーンな checkout から手動で公開する。先に `wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携）。リポジトリ所有者の OKE による連携の許可が要る |
 | 6 | Fallow（未使用コード・循環依存の検査）を CI に入れるか | 継続運用するなら入れる。初版は report-only で始める |
 | 7 | v1 のベスト記録との互換 | 保存キー・形は v1 と同じにするが、別オリジンなので引き継ぎは起きない |

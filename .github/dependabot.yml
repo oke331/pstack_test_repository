@@ -4,6 +4,11 @@ updates:
     directory: /v2
     schedule:
       interval: weekly
+    ignore:
+      # @cloudflare/vite-plugin 2.x は wrangler.jsonc を読まなくなったため、
+      # 設定の移し替えを決めるまでメジャー更新は受け取らない（マイナー・パッチは受け取る）
+      - dependency-name: "@cloudflare/vite-plugin"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

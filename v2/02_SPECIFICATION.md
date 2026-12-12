@@ -174,8 +174,14 @@ v1 と同じ。
 | モデル | Workers AI のオープンウェイトモデル。モデル名は環境変数 `AI_MODEL` で指定し、コードに固定しない。既定は `@cf/google/gemma-4-26b-a4b-it`。`chat_template_kwargs: { enable_thinking: false }` を必ず付ける（`notes/ai-model-selection.md`） |
 | 出力 | 日本語で1〜2文。80文字以内に切り詰める |
 | プロンプト | 「平均 X ms、最速 Y ms。日本語で1〜2文、励ます一言を」程度の固定文。利用者の入力文を含めない |
-| 回数制限 | 付ける（NFR-10）。無料枠を超えると失敗または課金になるため。`ratelimits` バインディングで IP ごとに制限する。値は未決（`01_REQUIREMENTS.md` の未決 2）。制限に当たった場合は、画面がコメント欄を出さない |
-| タイムアウト | 3 秒で打ち切る。画面側の `fetch` にも `AbortSignal.timeout` を付ける |
+| 停止スイッチ | var `AI_ENABLED`。`"true"` 以外（未設定を含む）のとき、Worker は回数制限も数えず AI も呼ばずに 204 を返し、画面はコメント欄を出さない。Cloudflare のプラン（無料か有料か）を確かめるまで、本番は `"false"` で動かす |
+| 回数制限（IP ごと） | 付ける（NFR-10）。`ratelimits` バインディング `COMMENT_LIMITER` で接続元ごとに **60 秒あたり 5 回**まで（`01_REQUIREMENTS.md` の未決 2、決定済み）。IPv4 はアドレス、IPv6 は /64 単位。IPv4-mapped の `::ffff:a.b.c.d`・`::ffff:XXXX:XXXX` は中の IPv4 アドレス。接続元は `CF-Connecting-IP` で決める。Cloudflare 経由なら必ず付くので、無い・空なら共通のキーで数えずに 400 を返す。`ratelimits` は Cloudflare の拠点ごとに数えるので、全体の上限には使わない |
+| 日次の予算（全体） | 無料枠を超えると失敗または課金になるため、AI を呼ぶ回数を 1 日（UTC）単位で全体で数える。SQLite 版 Durable Object `AiBudget`（`worker/ai-budget.ts`、バインディング `AI_BUDGET`）の 1 インスタンスを `idFromName("global")` で呼び、`tryConsume(clientKey)` で 1 回分を使う。上限は var `AI_DAILY_LIMIT`（既定 2000。正の整数でなければ 2000）。gemma-4 は 1 回約 1.7 Neurons なので 2000 回で約 3,400 Neurons となり、無料枠（1 日 10,000 Neurons）に収まる |
+| 日次の上限（接続元ごと） | 1 つの接続元が全体の予算を使い切れないよう、同じ `AiBudget` で接続元ごとの 1 日（UTC）の回数も数える。`clientKey` は回数制限と同じキー（IPv4 はアドレス、IPv6 は /64、IPv4-mapped は中の IPv4）。上限は var `AI_DAILY_LIMIT_PER_CLIENT`（既定 20。正の整数でなければ 20）。`tryConsume` は全体と接続元の両方が上限の手前のときだけ両方を 1 増やして true を返し、どちらかが上限なら何も増やさず false を返す（1 つのトランザクションで行う）。60 秒 5 回の制限だけでは 1 つの IP から 1 日 7,200 回送れて全体の 2000 回を 1 つで使い切れたが、20 回にすると使い切るには 100 個の接続元が要る（IPv6 では 1 契約でそろう。「予算の使い切り」を参照） |
+| 予算の保存 | `ctx.storage.sql` の 2 つの表に当日分だけを持つ。`usage_total(day, count)` と `usage_by_client(day, client, count)`（主キー `(day, client)`）。日付が変わった最初の呼び出しで前日までの行を消す |
+| 検査の順番（Worker 側） | メソッド → Origin → Content-Type → 本文 → JSON → 停止スイッチ（`AI_ENABLED`）→ 接続元 IP（`CF-Connecting-IP`、無ければ 400）→ IP ごとの回数制限 → 日次の予算（全体と接続元ごと）→ AI。IP ごとの制限・日次の予算に当たったら 429（`{ "error": "rate_limited" }`）、どちらかの確認自体が失敗したら AI を呼ばずに 502 |
+| 予算の使い切り | 全体の予算は全利用者で共有する。接続元ごとの上限（既定 20 回）があるので 1 つの接続元では使い切れない。IPv4 では当日分を使い切るのに約 100 個のアドレスが要る。一方 IPv6 は /64 単位で数えるので、/56・/48 を割り当てられた 1 契約は中の /64 を替えるだけで 100 個の接続元になれる（/48 が 1 つあれば足り、60 秒 5 回の制限の下でも数分で使い切れる）。それでも受け入れる。使い切られても困るのは UTC 0 時まで AI コメントが出ないことだけで、ゲームと結果表示は変わらず動く（AC-9）。課金と無料枠の超過は予算で止まる。画面は 429 を受けたらコメント欄を出さない |
+| タイムアウト | 3 秒で打ち切る。画面側の `fetch` にも 5 秒のタイムアウトを付ける。呼び出し側の `signal` とまとめるのに `AbortSignal.any` は使わない（Safari 17.4 から。16.4〜17.3 では例外になる）。`AbortController` 1 つを、呼び出し側の abort と `setTimeout` のどちらでも abort し、終わったらタイマーと登録を外す |
 | 失敗時 | 画面はコメント欄を出さない。エラーは画面に表示しない。ゲームと結果表示は変わらない（AC-9） |
 
 ## 10. 配信
@@ -184,9 +190,9 @@ v1 と同じ。
 |---|---|
 | ローカル | `npm run dev`（Vite）。Worker と AI バインディングを含めた確認は `wrangler dev` で行う。Workers AI をローカルから呼べるかは、初期化のときに実際に確かめる |
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
-| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）と `ratelimits` バインディングを宣言する |
-| 変数 | `AI_MODEL` は var。`.dev.vars.example` に項目名だけ書く。秘密情報はない |
-| デプロイの起動 | 手動（`wrangler deploy`）か、Git 連携の自動デプロイか。初期化のときに決める（`01_REQUIREMENTS.md` の未決 5） |
+| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`migrations` の `new_sqlite_classes`）を宣言する |
+| 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT` は var。`.dev.vars.example` に項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
+| デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1 |
 
 ## 11. 検証仕様
 
