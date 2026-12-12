@@ -1,0 +1,122 @@
+// E2E の共通部品。どのテストでも /api/comment を差し替え、ページ内の例外があれば失敗にする。
+// 時計（page.clock）は performance.now と requestAnimationFrame を偽装するが event.timeStamp は偽装しない。
+// そのため時計は待機時間の検証（V-1・V-3・V-10）だけに使い、計測するテストは Math.random を固定して実時間で待つ。
+import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import type { Phase } from '../src/logic'
+
+export const STORAGE_KEY = 'reaction-game:best'
+export const ROUNDS_PER_SET = 5
+export const MIN_DELAY_MS = 1000
+export const MAX_DELAY_MS = 4000
+/** 待機タイマーの後、合図までに挟む requestAnimationFrame（偽の時計では 16ms ごと）の余裕 */
+const FRAME_MARGIN_MS = 100
+/** MIN_DELAY_MS の直前。ここまで進めても合図は出ない */
+export const JUST_BEFORE_MIN_MS = MIN_DELAY_MS - 1
+/** JUST_BEFORE_MIN_MS からここまで進めれば、最長の待機と次のフレームを越える（計 4100ms） */
+export const PAST_MAX_MS = MAX_DELAY_MS + FRAME_MARGIN_MS - JUST_BEFORE_MIN_MS
+
+export const STUB_COMMENT = 'いい反応です！その調子。'
+
+/** 結果画面の余白など、ボタンでない場所（play-area の左上寄り） */
+const BACKGROUND_POINT = { x: 8, y: 8 }
+
+interface Fixtures {
+  /** 画面のボタンでない場所を押す。タッチ端末では tap、それ以外は click */
+  press: () => Promise<void>
+  playArea: Locator
+  pageErrors: Error[]
+}
+
+export const test = base.extend<Fixtures>({
+  pageErrors: [
+    async ({ page }, use) => {
+      const errors: Error[] = []
+      page.on('pageerror', (error) => errors.push(error))
+      await use(errors)
+      expect(errors.map(String), 'ページ内で例外が起きていない').toEqual([])
+    },
+    { auto: true },
+  ],
+  page: async ({ page }, use) => {
+    await page.route('**/api/comment', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ comment: STUB_COMMENT }) }),
+    )
+    await use(page)
+  },
+  playArea: async ({ page }, use) => {
+    await use(page.getByTestId('play-area'))
+  },
+  press: async ({ playArea, hasTouch }, use) => {
+    await use(async () => {
+      if (hasTouch) await playArea.tap({ position: BACKGROUND_POINT })
+      else await playArea.click({ position: BACKGROUND_POINT })
+    })
+  },
+})
+
+export { expect }
+
+/** Math.random を固定する。0 なら待機時間は MIN_DELAY_MS ちょうど（計測テストを速く・決定的にする） */
+export async function fixRandom(page: Page, value: number): Promise<void> {
+  await page.addInitScript((fixed) => {
+    Math.random = () => fixed
+  }, value)
+}
+
+export async function expectPhase(playArea: Locator, phase: Phase, timeout?: number): Promise<void> {
+  await expect(playArea).toHaveAttribute('data-phase', phase, timeout === undefined ? undefined : { timeout })
+}
+
+/** 「n / 5」の表示 */
+export function roundLabel(page: Page, round: number): Locator {
+  return page.getByText(`${round} / ${ROUNDS_PER_SET}`, { exact: true })
+}
+
+/** 状態を伝える大きな見出し（Stage の Title） */
+export function stageHeading(page: Page): Locator {
+  return page.getByRole('heading', { level: 1 })
+}
+
+export function parseMs(text: string): number {
+  const match = /^(\d+) ms$/.exec(text.trim())
+  if (match === null) throw new Error(`「N ms」の形ではない: ${text}`)
+  return Number(match[1])
+}
+
+export interface PlayedSet {
+  /** 各回の記録。1〜4 回目は roundResult の画面、5 回目は結果画面の一覧から読む */
+  readonly times: readonly number[]
+}
+
+/**
+ * 実時間で 1 セット遊ぶ（Math.random を固定してから呼ぶこと）。結果画面で終わる。
+ * スタートは「スタート」ボタン、以降は画面を押す。
+ */
+export async function playSet(page: Page, playArea: Locator, press: () => Promise<void>, hasTouch: boolean): Promise<PlayedSet> {
+  const startButton = page.getByRole('button', { name: 'スタート' })
+  if (hasTouch) await startButton.tap()
+  else await startButton.click()
+  const times: number[] = []
+  for (let round = 1; round <= ROUNDS_PER_SET; round += 1) {
+    await expectPhase(playArea, 'waiting')
+    await expect(roundLabel(page, round)).toBeVisible()
+    await expectPhase(playArea, 'go', MAX_DELAY_MS + 2000)
+    await press()
+    if (round === ROUNDS_PER_SET) break
+    await expectPhase(playArea, 'roundResult')
+    await expect(roundLabel(page, round)).toBeVisible()
+    times.push(parseMs(await stageHeading(page).innerText()))
+    await press()
+  }
+  await expectPhase(playArea, 'finished')
+  await expect(page.getByRole('heading', { name: '結果' })).toBeVisible()
+  const listed = (await page.getByRole('listitem').allInnerTexts()).map(parseMs)
+  expect(listed.slice(0, ROUNDS_PER_SET - 1)).toEqual(times)
+  return { times: listed }
+}
+
+/** 結果画面の「ラベル: N ms」の値 */
+export async function readLabeledMs(page: Page, label: string): Promise<number> {
+  const text = await page.getByText(new RegExp(`^${label}: \\d+ ms$`)).innerText()
+  return parseMs(text.slice(label.length + 2))
+}
