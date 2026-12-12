@@ -400,10 +400,14 @@ describe('App: screens', () => {
     expect(spies.fetchComment).toHaveBeenCalledTimes(1)
     expect(spies.fetchComment.mock.calls[0]?.[0]).toEqual([200, 210, 220, 230, 240])
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+    // 届くまでは「考えています」のカードを出す
+    expect(screen.getByTestId('ai-comment-loading')).toBeTruthy()
 
     await act(async () => pending[0]?.resolve('いい反応です'))
 
     expect(screen.getByTestId('ai-comment').textContent).toBe('いい反応です')
+    expect(screen.getByText('AI からのひとこと')).toBeTruthy()
+    expect(screen.queryByTestId('ai-comment-loading')).toBeNull()
   })
 
   it('shows no comment text when the AI returns nothing', async () => {
@@ -414,16 +418,18 @@ describe('App: screens', () => {
 
     expect(screen.getByRole('heading', { name: '結果' })).toBeTruthy()
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+    expect(screen.queryByTestId('ai-comment-loading')).toBeNull()
+    expect(screen.queryByTestId('ai-comment-card')).toBeNull()
   })
 
-  it('the result screen has an empty live region before the comment arrives, and the comment lands in it (R7)', async () => {
+  it('the result screen has one live region from the start, holding the loading card, and the comment lands in it (R7)', async () => {
     renderApp()
     playSet([200, 210, 220, 230, 240])
 
     const regions = document.querySelectorAll('[aria-live]')
     expect(regions).toHaveLength(1)
     const region = regions[0]
-    expect(region?.textContent).toBe('')
+    expect(region?.contains(screen.getByTestId('ai-comment-loading'))).toBe(true)
 
     await act(async () => pending[0]?.resolve('いい反応です'))
 
@@ -479,6 +485,7 @@ describe('App: screens', () => {
     expect(spies.fetchComment).toHaveBeenCalledTimes(2)
     expect(spies.fetchComment.mock.calls[1]?.[0]).toEqual([300, 310, 320, 330, 340])
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+    expect(screen.getByTestId('ai-comment-loading')).toBeTruthy()
     await act(async () => pending[1]?.resolve('2 回目'))
     expect(screen.getByTestId('ai-comment').textContent).toBe('2 回目')
   })
