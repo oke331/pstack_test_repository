@@ -129,4 +129,7 @@ test('V-11 AI の呼び出しが失敗しても結果画面は通常どおり', 
   await expect(page.getByText(/^最速: \d+ ms$/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'もう一度' })).toBeVisible()
   await expect(page.getByTestId('ai-comment')).toHaveCount(0)
+  // 失敗したら「考えています」のカードも消え、カードは何も残らない
+  await expect(page.getByTestId('ai-comment-loading')).toHaveCount(0)
+  await expect(page.getByTestId('ai-comment-card')).toHaveCount(0)
 })

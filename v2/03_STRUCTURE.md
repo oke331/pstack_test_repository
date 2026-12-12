@@ -38,7 +38,7 @@ v2/
 │   ├── components/
 │   │   ├── Stage.tsx              # 状態ごとの背景と大きな文字
 │   │   ├── ResultPanel.tsx        # 5回の記録・平均・最速・ベスト
-│   │   └── AiComment.tsx          # 【任意】一言コメント
+│   │   └── AiComment.tsx          # 【任意】一言コメント（読み込み中・本文・なしの 3 状態、仕様 9.1）
 │   ├── api/
 │   │   └── comment.ts             # 画面側の fetch（タイムアウト付き）
 ├── worker/                        # 【任意】Cloudflare Workers のコード
