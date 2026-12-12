@@ -61,7 +61,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleInput])
 
-  // ボタンは自分の pointerdown で stopPropagation するので、ここには届かない（二重に START しない）
+  // ボタンと idle の「遊び方」は自分の pointerdown で stopPropagation するので、ここには届かない（二重に START しない・読むだけで始まらない）
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.isPrimary) handleInput(event.timeStamp)
   }

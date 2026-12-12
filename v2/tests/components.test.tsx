@@ -107,6 +107,31 @@ describe('Stage', () => {
     expect(onStart).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['waiting', 'まだ待って…3 / 5', '緑になったら押してください'],
+    ['roundResult', '280 ms2 / 5', '画面をタップ（Space / Enter）で次の回へ'],
+    ['foul', 'フライング！3 / 5', '緑になる前に押しました。画面をタップ（Space / Enter）でやり直す'],
+  ] as const)('%s announces only the headline and the round, not the hint', (phase, announced, hint) => {
+    const { container } = renderUi(<Stage state={stateIn(phase)} best={NO_BEST} onStart={() => {}} />)
+    const regions = container.querySelectorAll('[aria-live]')
+    expect(regions).toHaveLength(1)
+    expect(regions[0]?.textContent).toBe(announced)
+    expect(screen.getByText(hint, { exact: true }).closest('[aria-live]')).toBeNull()
+  })
+
+  it('idle keeps the best record out of the live region', () => {
+    renderUi(<Stage state={initialState()} best={{ bestAverage: 300, bestSingle: 250 }} onStart={() => {}} />)
+    expect(screen.getByText('ベスト平均: 300 ms').closest('[aria-live]')).toBeNull()
+  })
+
+  it('labels the how-to with a generated id, not a fixed one', () => {
+    renderUi(<Stage state={initialState()} best={NO_BEST} onStart={() => {}} />)
+    const heading = screen.getByRole('heading', { level: 2, name: '遊び方' })
+    expect(heading.id).not.toBe('')
+    expect(heading.id).not.toBe('how-to-play')
+    expect(screen.getByRole('region', { name: '遊び方' })).toBeTruthy()
+  })
+
   it('announces state changes politely', () => {
     renderUi(<Stage state={stateIn('waiting')} best={NO_BEST} onStart={() => {}} />)
     expect(screen.getByRole('heading').closest('[aria-live="polite"]')).not.toBeNull()

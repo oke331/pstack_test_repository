@@ -27,6 +27,18 @@ test.describe('V-12 タップ操作', () => {
     await expect(roundLabel(page, 1)).toBeVisible()
   })
 
+  test('「遊び方」をタップしても始まらない（読む・スクロールするための操作）', async ({ page, playArea }) => {
+    await page.goto('/')
+    await expectPhase(playArea, 'idle')
+    await page.getByRole('list').tap()
+    await page.getByRole('heading', { level: 2, name: '遊び方' }).tap()
+    await page.waitForTimeout(SETTLE_MS)
+    await expectPhase(playArea, 'idle')
+    // 対照: 遊び方の外（見出し）をタップすれば始まる
+    await page.getByRole('heading', { level: 1 }).tap()
+    await expectPhase(playArea, 'waiting')
+  })
+
   test('合図での 1 タップは 1 回だけ計測する', async ({ page, playArea, press }) => {
     await page.goto('/')
     await press()

@@ -184,6 +184,25 @@ describe('App: pointer input', () => {
     expect(spies.start).not.toHaveBeenCalled()
   })
 
+  it('a pointerdown on the how-to list in idle does not start (reading or scrolling it)', () => {
+    renderApp()
+
+    pointerDown(screen.getByRole('list'), 100)
+    pointerDown(screen.getByRole('heading', { level: 2, name: '遊び方' }), 101)
+
+    expect(phase()).toBe('idle')
+    expect(spies.start).not.toHaveBeenCalled()
+  })
+
+  it('a pointerdown outside the how-to list in idle still starts', () => {
+    renderApp()
+
+    pointerDown(screen.getByRole('heading', { level: 1 }), 100)
+
+    expect(phase()).toBe('waiting')
+    expect(spies.start).toHaveBeenCalledTimes(1)
+  })
+
   it('a pointerdown while waiting is a foul', () => {
     renderApp()
     pointerDown(playArea(), 1)
@@ -207,6 +226,16 @@ describe('App: keyboard input', () => {
 
     expect(spies.press).toHaveBeenCalledWith(5_180)
     expect(phase()).toBe('roundResult')
+  })
+
+  it.each([' ', 'Enter'])('%j still starts after the how-to list was touched', (key) => {
+    renderApp()
+    pointerDown(screen.getByRole('list'), 1)
+
+    keyDown(document.body, key, 2)
+
+    expect(phase()).toBe('waiting')
+    expect(spies.start).toHaveBeenCalledTimes(1)
   })
 
   it('prevents the page from scrolling on Space', () => {

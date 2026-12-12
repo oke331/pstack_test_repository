@@ -1,4 +1,5 @@
 import { Box, Button, List, Stack, Text, Title } from '@mantine/core'
+import { useId, type PointerEvent } from 'react'
 import { ROUNDS_PER_SET } from '../logic'
 import type { GameState, Phase } from '../logic'
 import type { Best } from '../storage'
@@ -98,15 +99,18 @@ export function Stage({ state, best, onStart }: StageProps) {
       : []
   return (
     <Box className="screen" ta="center" style={{ background: view.background, color: view.color }}>
-      <Stack align="center" justify="center" gap="xs" flex={1} aria-live="polite">
-        <Title order={1} fz={view.headlineSize} style={{ overflowWrap: 'anywhere' }}>
-          {view.message(state)}
-        </Title>
-        {round !== null && (
-          <Text fz="clamp(1.25rem, 6vw, 2rem)">
-            {round} / {ROUNDS_PER_SET}
-          </Text>
-        )}
+      <Stack align="center" justify="center" gap="xs" flex={1}>
+        {/* 読み上げるのは見出しと回数だけ。補足やベストは毎回読むと「今押して！」の読み上げを遅らせる */}
+        <Stack align="center" gap="xs" aria-live="polite">
+          <Title order={1} fz={view.headlineSize} style={{ overflowWrap: 'anywhere' }}>
+            {view.message(state)}
+          </Title>
+          {round !== null && (
+            <Text fz="clamp(1.25rem, 6vw, 2rem)">
+              {round} / {ROUNDS_PER_SET}
+            </Text>
+          )}
+        </Stack>
         {view.hint !== null && <Text fz="lg">{view.hint}</Text>}
         {bestRows.map(([label, value]) =>
           value === null ? null : (
@@ -118,7 +122,7 @@ export function Stage({ state, best, onStart }: StageProps) {
       </Stack>
       {state.phase === 'idle' && <HowToPlay />}
       {state.phase === 'idle' && (
-        <Button size="xl" fullWidth maw={360} mx="auto" onPointerDown={(event) => event.stopPropagation()} onClick={onStart}>
+        <Button size="xl" fullWidth maw={360} mx="auto" onPointerDown={stopPress} onClick={onStart}>
           スタート
         </Button>
       )}
@@ -126,11 +130,18 @@ export function Stage({ state, best, onStart }: StageProps) {
   )
 }
 
-/** 遊び方。状態が変わったときの読み上げに混ざらないよう、aria-live の領域の外に置く */
+/** 画面全体のタップ（App の onPointerDown）に届かせない。ボタンや読むための領域で使う */
+const stopPress = (event: PointerEvent) => event.stopPropagation()
+
+/**
+ * 遊び方。状態が変わったときの読み上げに混ざらないよう、aria-live の領域の外に置く。
+ * 読んだりスクロールしようとして触れただけで始まらないよう、pointerdown を画面全体に届かせない
+ */
 function HowToPlay() {
+  const headingId = useId()
   return (
-    <Box component="section" aria-labelledby="how-to-play" maw={360} w="100%" mx="auto" mb="md" ta="left">
-      <Title id="how-to-play" order={2} fz="lg" mb={4}>
+    <Box component="section" aria-labelledby={headingId} maw={360} w="100%" mx="auto" mb="md" ta="left" onPointerDown={stopPress}>
+      <Title id={headingId} order={2} fz="lg" mb={4}>
         遊び方
       </Title>
       <List type="ordered" spacing={4} fz="md">
