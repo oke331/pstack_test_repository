@@ -122,9 +122,19 @@ describe('ResultPanel', () => {
     expect(screen.getByTestId('ai-comment').textContent).toBe('いい反応！')
   })
 
-  it('has no comment area when the comment is null', () => {
+  it('has no comment text but keeps one empty live region when the comment is null', () => {
     renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={null} onRestart={() => {}} />)
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+    const regions = document.querySelectorAll('[aria-live]')
+    expect(regions).toHaveLength(1)
+    expect(regions[0]?.textContent).toBe('')
+  })
+
+  it('does not nest the comment live region inside another live region', () => {
+    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment="いい反応！" onRestart={() => {}} />)
+    const region = screen.getByTestId('ai-comment').closest('[aria-live]')
+    expect(region).not.toBeNull()
+    expect(region?.parentElement?.closest('[aria-live]')).toBeNull()
   })
 
   it('もう一度 restarts without the press reaching the page', () => {

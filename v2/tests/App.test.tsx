@@ -144,6 +144,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -327,7 +328,7 @@ describe('App: screens', () => {
     expect(screen.getByTestId('ai-comment').textContent).toBe('いい反応です')
   })
 
-  it('shows no comment area when the AI returns nothing', async () => {
+  it('shows no comment text when the AI returns nothing', async () => {
     renderApp()
     playSet([200, 210, 220, 230, 240])
 
@@ -335,6 +336,48 @@ describe('App: screens', () => {
 
     expect(screen.getByRole('heading', { name: '結果' })).toBeTruthy()
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+  })
+
+  it('the result screen has an empty live region before the comment arrives, and the comment lands in it (R7)', async () => {
+    renderApp()
+    playSet([200, 210, 220, 230, 240])
+
+    const regions = document.querySelectorAll('[aria-live]')
+    expect(regions).toHaveLength(1)
+    const region = regions[0]
+    expect(region?.textContent).toBe('')
+
+    await act(async () => pending[0]?.resolve('いい反応です'))
+
+    // 同じ要素のまま中身だけが変わる（領域ごと差し替えると読み上げられない）
+    expect(document.querySelector('[aria-live]')).toBe(region)
+    expect(region?.contains(screen.getByTestId('ai-comment'))).toBe(true)
+  })
+
+  it('shows no best record on the idle screen when storage cannot be read (spec 8)', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('SecurityError')
+    })
+
+    renderApp()
+
+    expect(screen.getByRole('button', { name: 'スタート' })).toBeTruthy()
+    expect(screen.queryByText(/ベスト/)).toBeNull()
+  })
+
+  it('shows no best record on the result screen when saving fails (spec 8)', () => {
+    window.localStorage.setItem('reaction-game:best', JSON.stringify({ bestAverage: 300, bestSingle: 250 }))
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    renderApp()
+    expect(screen.getByText('ベスト平均: 300 ms')).toBeTruthy()
+
+    playSet([200, 210, 220, 230, 240])
+
+    expect(screen.getByRole('heading', { name: '結果' })).toBeTruthy()
+    expect(screen.getByText('平均: 220 ms')).toBeTruthy()
+    expect(screen.queryByText(/ベスト/)).toBeNull()
   })
 
   it('requests the comment only once per set under StrictMode', async () => {
