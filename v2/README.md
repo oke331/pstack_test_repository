@@ -2,7 +2,7 @@
 
 画面の色が変わったらすぐ押す、反応速度ゲームです。勉強会（pstack を試す会）で作った v1（このリポジトリの直下）を、普段使う技術 stack で作り直します。
 
-**状態: 実装中。** 雛形・`logic`・`storage`・画面部品・CI は main に入っています。`timer`・`useGame`・`App`・AI コメント・E2E は PR で順に入れます。
+**状態: 公開中。** https://reaction-game-v2.sinoda.workers.dev （2026-12-12 公開、AI コメント有効）。後回しの改善は Issue #30・#33 にまとめています。
 
 ## v1 との違い
 
@@ -56,7 +56,7 @@
 
 | 項目 | 内容 |
 |---|---|
-| 公開の手順 | 当面は暫定で手動です。SHINODA が `main` のクリーンな checkout から `npx wrangler versions upload` で Preview URL を作って確かめ、`npx wrangler versions deploy` で本番に出します。詳しくは [03_STRUCTURE.md](03_STRUCTURE.md) の 6.1 |
+| 公開の手順 | 当面は暫定で手動です。SHINODA が `main` のクリーンな checkout から `npx wrangler versions upload` で Preview URL を作って確かめ、`npx wrangler versions deploy` で本番に出します。初回と Durable Object の migrations を含む版は `npx wrangler deploy` で出します。詳しくは [03_STRUCTURE.md](03_STRUCTURE.md) の 6.1 |
 | 今後 | Cloudflare Workers Builds（GitHub 連携）に移ります。リポジトリ所有者の OKE の許可が要ります |
 | AI の停止 | var `AI_ENABLED` を `"false"` にすると、Worker は 204 を返し、画面は何も出しません。Cloudflare のプランを確かめるまで、本番は `"false"` で動かします |
 | 回数制限 | IP ごとに 60 秒あたり 5 回（`ratelimits` バインディング）。1日の総量は Workers AI の無料枠で止まります |

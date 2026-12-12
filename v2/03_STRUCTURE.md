@@ -168,6 +168,8 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | 4 | `npx wrangler versions deploy` で、3 の版を本番に出す | 本番の URL で V-1〜V-9 が通る |
 | 5 | 問題があれば `npx wrangler versions deploy` で前の版に戻す | 本番が前の版に戻る |
 
+例外: Worker がまだ無いとき（初回）は `versions upload` が使えない（「Worker がまだ存在しない」で止まる）。Durable Object の migrations を含む版も `versions upload` では出せない。この 2 つは手順 3〜4 の代わりに `npx wrangler deploy` で出し、出した直後に本番の URL で E2E（`/api/comment` は差し替え）を通す。初回の公開（2026-12-12）はこの方法で行い、本番 URL で E2E 76 件通過・5 件スキップを確かめた。
+
 #### 6.1.2 Workers Builds への移行
 
 | 順 | やること | 担当 |
