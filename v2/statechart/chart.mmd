@@ -1,0 +1,33 @@
+---
+title: "反応速度ゲームﬂ°°65288¶ß5回で1セットﬂ°°65289¶ß"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: 失格
+    lg1: 終了
+    lg2: プレイ中
+  }
+  class lg0 orange
+  class lg1 teal
+  class lg2 blue
+  s0: スタート画面
+  s1: 赤#65306;待って#8230;
+  s2: フライング#65281;
+  s3: 緑#65306;今#65281;
+  s4: 今回のタイム表示
+  s5: 結果#65306;平均と最速
+  [*] --> s0
+  s0 --> s1: スタートを押す
+  s1 --> s2: 色が変わる前に押す
+  s1 --> s3: 1#12316;4秒たって色が変わる
+  s2 --> s1: 押して次へ
+  s3 --> s4: 押す [1#12316;4回目]
+  s4 --> s1: 押して次へ
+  s3 --> s5: 押す [5回目]
+  s5 --> s1: スタートを押す
+  class s0 blue
+  class s1 blue
+  class s2 orange
+  class s3 blue
+  class s4 blue
+  class s5 teal
