@@ -1,10 +1,16 @@
 // 動く環境の違い（V-7 localStorage なし・V-8 ダーク配色・V-9 375px 幅）。
 import type { Page } from '@playwright/test'
-import { expect, expectPhase, fixRandom, playSet, roundLabel, ROUNDS_PER_SET, test } from './fixtures'
+import { expect, expectPhase, fixRandom, playSet, roundLabel, ROUNDS_PER_SET, STORAGE_KEY, test } from './fixtures'
+
+/** ベスト記録の行（「ベスト平均: N ms」「ベスト最速: N ms」） */
+const bestRows = (page: Page) => page.getByText(/^ベスト/)
 
 test.describe('V-7 localStorage が使えない', () => {
   test.beforeEach(async ({ page }) => {
     await fixRandom(page, 0)
+  })
+
+  test('参照できない: ゲームが最後まで動き、ベスト記録はどの画面にも出ない', async ({ page, playArea, press, hasTouch }) => {
     // プライベートモードやストレージ禁止の設定を模す。参照した時点で例外を投げる
     await page.addInitScript(() => {
       Object.defineProperty(window, 'localStorage', {
@@ -14,19 +20,35 @@ test.describe('V-7 localStorage が使えない', () => {
         },
       })
     })
-  })
-
-  test('ゲームが最後まで動き、もう一度も遊べる', async ({ page, playArea, press, hasTouch }) => {
     await page.goto('/')
     await expectPhase(playArea, 'idle')
-    await expect(page.getByText(/^ベスト/)).toHaveCount(0)
+    await expect(bestRows(page)).toHaveCount(0)
     const { times } = await playSet(page, playArea, press, hasTouch)
     expect(times).toHaveLength(ROUNDS_PER_SET)
     await expect(page.getByText(/^平均: \d+ ms$/)).toBeVisible()
     await expect(page.getByText(/^最速: \d+ ms$/)).toBeVisible()
+    // 保存に失敗したので、今回の記録をベストとしても出さない（仕様 8 章）
+    await expect(bestRows(page)).toHaveCount(0)
     await press()
     await expectPhase(playArea, 'waiting')
     await expect(roundLabel(page, 1)).toBeVisible()
+  })
+
+  test('書き込めない: 保存に失敗したセットの結果画面にはベスト記録を出さない', async ({ page, playArea, press, hasTouch }) => {
+    // 容量超過などで書き込みだけが失敗する場合。読み込みはできるので、保存済みのベストは idle に出る
+    await page.addInitScript((key) => {
+      window.localStorage.setItem(key, JSON.stringify({ bestAverage: 300, bestSingle: 250 }))
+      Storage.prototype.setItem = () => {
+        throw new DOMException('quota exceeded', 'QuotaExceededError')
+      }
+    }, STORAGE_KEY)
+    await page.goto('/')
+    await expectPhase(playArea, 'idle')
+    await expect(page.getByText('ベスト平均: 300 ms', { exact: true })).toBeVisible()
+    await expect(page.getByText('ベスト最速: 250 ms', { exact: true })).toBeVisible()
+    await playSet(page, playArea, press, hasTouch)
+    await expect(page.getByText(/^平均: \d+ ms$/)).toBeVisible()
+    await expect(bestRows(page)).toHaveCount(0)
   })
 })
 
