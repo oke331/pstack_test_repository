@@ -17,6 +17,7 @@
    - `package-lock.json` はコミットします。依存は 4章の表のものだけを入れます。
 2. 段階1の部品は表示だけにし、状態を持たせません。`logic.ts` の型（`GameState` など）を props で受け取ります。
 3. 段階2は、NOBU さんの `useGame` が main に入ってから始めます。
+4. **スマホ最適化**（`02_SPECIFICATION.md` 6.1）は段階1〜2で入れます。`index.html` の viewport に `viewport-fit=cover` を足す、タップ領域に `touch-action: manipulation`・`user-select: none`・`overscroll-behavior: none` を付ける、高さは `100dvh`、`pointerdown` は `isPrimary` だけ受け付ける、などです。
 
 ## 完了条件
 

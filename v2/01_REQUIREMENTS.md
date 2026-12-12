@@ -51,7 +51,7 @@ FR-1〜FR-8 は v1 と同じ ID・同じ内容とする（対応関係を保つ�
 |---|---|
 | NFR-1 | 計測誤差を小さくする。`requestAnimationFrame` と `event.timeStamp` を使い、`Date.now()` は使わない（v1 の NFR-2 と同じ） |
 | NFR-2 | 保存領域が使えない環境（プライベートモード等）でも、ゲームは動く（v1 の NFR-3 と同じ） |
-| NFR-3 | 画面幅 375px のスマートフォンで、横スクロールなしに遊べる |
+| NFR-3 | スマートフォンを主な利用環境とする（モバイルファースト）。画面幅 375px で横スクロールなしに遊べ、タップの誤動作（ダブルタップの拡大、長押しのメニュー、文字選択、引っ張って更新）が起きない。詳細は `02_SPECIFICATION.md` 6.1 |
 | NFR-4 | TypeScript の `strict` を有効にし、型エラーなしでビルドできる |
 | NFR-5 | 単体テストのカバレッジは 80% 以上。主要な流れは Playwright の E2E で確かめる |
 | NFR-6 | CI は `npm ci` で依存を入れ、`npm audit --audit-level=high` が通る。lockfile はコミットする |
@@ -73,6 +73,7 @@ FR-1〜FR-8 は v1 と同じ ID・同じ内容とする（対応関係を保つ�
 | AC-7 | OS をダークにすると、画面もダークの配色になる | FR-9 |
 | AC-8 | `localStorage` を使えない状態でも、ゲームが最後まで動く | NFR-2 |
 | AC-9 | 【任意】AI の呼び出しに失敗しても、結果画面は通常どおり表示される | FR-10 |
+| AC-11 | iPhone と Android の実機またはエミュレーションで、タップだけで最後まで遊べ、連打・長押し・2本指タップで誤動作しない | NFR-3 |
 | AC-10 | `npm run build`、`npm test`、`npm run test:e2e`、`npm audit --audit-level=high` がすべて通る | NFR-4〜6 |
 
 ## 8. 拡張案（初版の対象外）
