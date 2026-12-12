@@ -4,12 +4,12 @@
 // 全体の上限に加えて、接続元ごとの 1 日の上限もここで数える（1 つの接続元が全体の予算を使い切れないように）。
 
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers'
-import { canConsume, isValidClientKey, parseClientDailyLimit, parseDailyLimit, utcDay } from './budget'
+import { type BudgetResult, isValidClientKey, judgeUsage, parseClientDailyLimit, parseDailyLimit, utcDay } from './budget'
 
 export interface AiBudgetEnv {
-  /** 1 日（UTC）に AI を呼んでよい回数（全体）。正の整数でなければ既定値 2000 */
+  /** 1 日（UTC）に AI を呼んでよい回数（全体）。0 なら呼ばない。0 以上の整数でなければ既定値 2000 */
   AI_DAILY_LIMIT?: string
-  /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。正の整数でなければ既定値 20 */
+  /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。0 なら呼ばない。0 以上の整数でなければ既定値 20 */
   AI_DAILY_LIMIT_PER_CLIENT?: string
 }
 
@@ -29,12 +29,30 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
   }
 
   /**
-   * 今日の枠から 1 回分を使う。全体と clientKey の分の両方を 1 増やせたら true。
-   * どちらかが上限に達していたら false を返し、どちらも増やさない。
+   * 今日の枠から 1 回分を使う。全体と clientKey の分の両方を 1 増やせたら 'ok'。
+   * どちらかが上限に達していたら、どちらの上限か（'global' か 'client'）を返し、どちらも増やさない。
    * 同期の SQL だけを 1 つのトランザクションで実行するので、途中に他の呼び出しが割り込まず、片方だけ増えることもない。
+   * 新版の Worker はこちらを呼ぶ。保存する表（SCHEMA）は tryConsume と共通で、形は変えていない。
+   */
+  async consume(clientKey: string): Promise<BudgetResult> {
+    return this.#consumeSync(clientKey)
+  }
+
+  /**
+   * 旧版 Worker 向けの口。使えたときだけ true、断るときは false（consume と同じ数を使う）。
+   * 段階的デプロイの間、旧版 Worker は新版のこの Durable Object を呼んで戻り値を真偽で読むので、
+   * ここで文字列（'client' / 'global'）を返すと真とみなされて予算を無視される。だから boolean のまま残す。
+   * 新版 Worker も、consume の無い旧版のこの Durable Object に当たったときだけ呼ぶ（index.ts の consumeBudget）。
+   * 消してよいのは、すべての Worker が consume を呼ぶ版になってから 1 回リリースした後（03_STRUCTURE.md）
    */
   async tryConsume(clientKey: string): Promise<boolean> {
-    if (!isValidClientKey(clientKey)) return false
+    return this.#consumeSync(clientKey) === 'ok'
+  }
+
+  // RPC で外から呼べないよう、TypeScript の private ではなく # で隠す
+  #consumeSync(clientKey: string): BudgetResult {
+    // 不正なキーは、その接続元の問題として断る（全体の予算切れとして Worker に覚えさせない）
+    if (!isValidClientKey(clientKey)) return 'client'
     const limits = {
       total: parseDailyLimit(this.env.AI_DAILY_LIMIT),
       client: parseClientDailyLimit(this.env.AI_DAILY_LIMIT_PER_CLIENT),
@@ -51,7 +69,8 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
         sql
           .exec<CountRow>('SELECT count FROM usage_by_client WHERE day = ? AND client = ?', today, clientKey)
           .toArray()[0]?.count ?? 0
-      if (!canConsume({ total, client }, limits)) return false
+      const result = judgeUsage({ total, client }, limits)
+      if (result !== 'ok') return result
 
       sql.exec(
         'INSERT INTO usage_total (day, count) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET count = count + 1',
@@ -62,7 +81,7 @@ export class AiBudget extends DurableObject<AiBudgetEnv> {
         today,
         clientKey,
       )
-      return true
+      return 'ok'
     })
   }
 }
