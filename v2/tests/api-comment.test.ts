@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { COMMENT_TIMEOUT_MS, fetchComment } from '../src/api/comment'
 
 const TIMES = [312, 287, 265, 251, 240]
@@ -24,11 +24,70 @@ describe('fetchComment', () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal)
   })
 
-  it('タイムアウトは AbortSignal.timeout で付ける', async () => {
-    const timeout = vi.spyOn(AbortSignal, 'timeout')
-    await fetchComment(TIMES, undefined, async () => jsonResponse({ comment: 'x' }))
-    expect(timeout).toHaveBeenCalledWith(COMMENT_TIMEOUT_MS)
-    timeout.mockRestore()
+  /** abort されるまで終わらない fetch。渡された signal を返す */
+  function hangingFetch() {
+    let passed: AbortSignal | undefined
+    const fetchFn = (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        passed = init?.signal ?? undefined
+        passed?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    return { fetchFn, signal: () => passed }
+  }
+
+  describe('タイムアウト', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each([
+      ['signal なし', undefined],
+      ['signal あり', new AbortController().signal],
+    ])('%s: COMMENT_TIMEOUT_MS で打ち切って null を返す', async (_label, signal) => {
+      vi.useFakeTimers()
+      const { fetchFn, signal: passed } = hangingFetch()
+      const pending = fetchComment(TIMES, signal, fetchFn)
+      await vi.advanceTimersByTimeAsync(COMMENT_TIMEOUT_MS - 1)
+      expect(passed()?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(passed()?.aborted).toBe(true)
+      await expect(pending).resolves.toBeNull()
+    })
+
+    it('終わったらタイマーを残さない', async () => {
+      vi.useFakeTimers()
+      await fetchComment(TIMES, new AbortController().signal, async () => jsonResponse({ comment: 'x' }))
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  describe('AbortSignal.any の無いブラウザ（Safari 17.3 以前）', () => {
+    const original = AbortSignal.any
+    afterEach(() => {
+      AbortSignal.any = original
+    })
+
+    function removeAny() {
+      // @ts-expect-error 古いブラウザを再現するため消す
+      delete AbortSignal.any
+      expect(AbortSignal.any).toBeUndefined()
+    }
+
+    it('signal を渡してもコメントを返す', async () => {
+      removeAny()
+      const comment = await fetchComment(TIMES, new AbortController().signal, async () => jsonResponse({ comment: 'いい調子です。' }))
+      expect(comment).toBe('いい調子です。')
+    })
+
+    it('呼び出し側の abort が fetch に届く', async () => {
+      removeAny()
+      const controller = new AbortController()
+      const { fetchFn, signal: passed } = hangingFetch()
+      const pending = fetchComment(TIMES, controller.signal, fetchFn)
+      controller.abort()
+      expect(passed()?.aborted).toBe(true)
+      await expect(pending).resolves.toBeNull()
+    })
   })
 
   const failures: [string, () => Promise<Response>][] = [
@@ -69,27 +128,25 @@ describe('fetchComment', () => {
   })
 
   describe('呼び出し側の signal', () => {
-    it('signal を渡してもタイムアウトは付いたまま', async () => {
-      const timeout = vi.spyOn(AbortSignal, 'timeout')
+    it('呼び出し側が abort すると、通信中の fetch に渡した signal も abort される', async () => {
       const controller = new AbortController()
-      await fetchComment(TIMES, controller.signal, async () => jsonResponse({ comment: 'x' }))
-      expect(timeout).toHaveBeenCalledWith(COMMENT_TIMEOUT_MS)
-      timeout.mockRestore()
+      const { fetchFn, signal: passed } = hangingFetch()
+      const pending = fetchComment(TIMES, controller.signal, fetchFn)
+      expect(passed()).toBeInstanceOf(AbortSignal)
+      expect(passed()).not.toBe(controller.signal)
+      expect(passed()?.aborted).toBe(false)
+      controller.abort()
+      expect(passed()?.aborted).toBe(true)
+      await expect(pending).resolves.toBeNull()
     })
 
-    it('呼び出し側が abort すると、fetch に渡した signal も abort される', async () => {
+    it('終わったら呼び出し側の signal から登録を外す', async () => {
       const controller = new AbortController()
-      let passed: AbortSignal | undefined
-      const fetchFn = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        passed = init?.signal ?? undefined
-        return jsonResponse({ comment: 'x' })
-      })
-      await fetchComment(TIMES, controller.signal, fetchFn)
-      expect(passed).toBeInstanceOf(AbortSignal)
-      expect(passed).not.toBe(controller.signal)
-      expect(passed?.aborted).toBe(false)
-      controller.abort()
-      expect(passed?.aborted).toBe(true)
+      const add = vi.spyOn(controller.signal, 'addEventListener')
+      const remove = vi.spyOn(controller.signal, 'removeEventListener')
+      await fetchComment(TIMES, controller.signal, async () => jsonResponse({ comment: 'x' }))
+      expect(add).toHaveBeenCalledWith('abort', expect.any(Function), expect.anything())
+      expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0]![1])
     })
 
     it('通信中に abort されたら例外を投げず null を返す', async () => {

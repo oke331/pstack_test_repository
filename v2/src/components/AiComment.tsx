@@ -4,15 +4,24 @@
 import { Text } from '@mantine/core'
 
 export interface AiCommentProps {
-  /** fetchComment の戻り値。null・空ならコメント欄ごと出さない */
+  /** fetchComment の戻り値。null・空なら本文を出さない（読み上げ用の空の領域だけ置く） */
   comment: string | null
 }
 
+/**
+ * aria-live の領域は本文が無いときも空で置いておく。
+ * 本文と同時に領域を差し込むと、スクリーンリーダーが変化に気づかず読み上げないため。
+ * data-testid="ai-comment" は本文があるときだけ付く（無いときは本文の要素ごと出さない）。
+ */
 export function AiComment({ comment }: AiCommentProps) {
-  if (comment === null || comment.trim() === '') return null
+  const hasComment = comment !== null && comment.trim() !== ''
   return (
-    <Text data-testid="ai-comment" size="sm" c="dimmed" ta="center" aria-live="polite">
-      {comment}
-    </Text>
+    <div aria-live="polite">
+      {hasComment && (
+        <Text data-testid="ai-comment" size="sm" c="dimmed" ta="center">
+          {comment}
+        </Text>
+      )}
+    </div>
   )
 }

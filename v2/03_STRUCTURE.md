@@ -42,13 +42,20 @@ v2/
 │   ├── api/
 │   │   └── comment.ts             # 画面側の fetch（タイムアウト付き）
 ├── worker/                        # 【任意】Cloudflare Workers のコード
-│   └── index.ts                   # POST /api/comment（検査・回数制限・Workers AI）
+│   ├── index.ts                   # POST /api/comment（検査・回数制限・Workers AI）
+│   ├── ai-budget.ts               # 日次予算を数える Durable Object（SQLite 版）
+│   ├── budget.ts                  # 日次予算の計算（純粋関数）
+│   └── cloudflare-workers.d.ts    # `cloudflare:workers` のうち使う部分だけの型
 ├── tests/
 │   ├── logic.test.ts              # v1 tests/logic.test.js の移植
 │   ├── timer.test.ts
 │   ├── storage.test.ts
 │   ├── useGame.test.tsx           # フェイクタイマーで V-10 を確かめる
-│   └── comment.test.ts            # 【任意】検査・回数制限・失敗時の挙動（AI は差し替える）
+│   ├── comment.test.ts            # 【任意】Worker の検査・回数制限・失敗時の挙動（AI は差し替える）
+│   ├── ai-budget.test.ts          # 【任意】日次予算（AiBudget・budget.ts）
+│   ├── api-comment.test.ts        # 【任意】画面側の fetchComment
+│   ├── AiComment.test.tsx         # 【任意】AiComment の表示と aria-live
+│   └── stubs/                     # vitest 用の `cloudflare:workers`・SQLite の差し替え
 └── e2e/
     └── game.spec.ts               # V-1〜V-9、V-11
 ```
@@ -65,7 +72,7 @@ v2/
 | `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
 | `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `fetch`（`/api/comment` を振り分け）、`AiBudget`（再 export） | 9章 |
 | `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.tryConsume()` | 9章 |
-| `worker/budget.ts` | 【任意】日次予算の計算（純粋関数） | `parseDailyLimit`、`utcDay`、`consumeBudget` | 9章 |
+| `worker/budget.ts` | 【任意】日次予算の計算（純粋関数） | `DEFAULT_AI_DAILY_LIMIT`、`DEFAULT_AI_DAILY_LIMIT_PER_CLIENT`、`parseDailyLimit`、`parseClientDailyLimit`、`utcDay`、`canConsume`、`isValidClientKey` | 9章 |
 
 - 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
 - `components/*` は `logic`・`timer`・`storage` を直接呼ばない。`useGame` の返り値だけを受け取る。

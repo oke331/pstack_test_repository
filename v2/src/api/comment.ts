@@ -11,6 +11,25 @@ const NO_CONTENT = 204
 type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
 /**
+ * 呼び出し側の signal とタイムアウトのどちらかで abort される signal を作る。
+ * AbortSignal.any は Safari 17.4 からなので使わない（16.4〜17.3 では TypeError になり、コメントが一切出なくなる）。
+ * 使い終わったら dispose でタイマーと呼び出し側への登録を外す。
+ */
+function abortOnEither(signal: AbortSignal | undefined, ms: number): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort(signal?.reason)
+  const timer = setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms)
+  signal?.addEventListener('abort', onAbort, { once: true })
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    },
+  }
+}
+
+/**
  * 1 セットの記録に対する AI のひとことを取ってくる。
  * @param times 1 セット分の記録（ms）。空なら呼ばない
  * @param signal 呼び出し側の中断用（画面を離れたときなど）。内部のタイムアウトと合わせて使う
@@ -24,14 +43,15 @@ export async function fetchComment(
 ): Promise<string | null> {
   if (times.length === 0 || signal?.aborted) return null
   const doFetch = fetchFn ?? ((input, init) => globalThis.fetch(input, init))
+  // タイムアウトは本文を読み終えるまで効かせる
+  const combined = abortOnEither(signal, COMMENT_TIMEOUT_MS)
   try {
     const { average, fastest } = summarize(times)
-    const timeout = AbortSignal.timeout(COMMENT_TIMEOUT_MS)
     const response = await doFetch('/api/comment', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ times, average, fastest }),
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      signal: combined.signal,
     })
     // 204 は Worker 側で AI を止めている合図。本文は無い
     if (response.status === NO_CONTENT || !response.ok) return null
@@ -40,5 +60,7 @@ export async function fetchComment(
     return typeof comment === 'string' && comment.trim() !== '' ? comment : null
   } catch {
     return null
+  } finally {
+    combined.dispose()
   }
 }
