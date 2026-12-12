@@ -7,7 +7,7 @@
 ## 1. 背景
 
 v1 は、4人が35分で pstack を試す勉強会の題材として作った。`index.html` を直接開くだけで動かすため、ビルドなし・素の JavaScript・`<script src>` 読み込みに制約していた。
-v2 は、その制約を外し、普段使う技術 stack（Vite + React 19 + TypeScript + Mantine + Cloudflare Pages）で作り直す。v1 で検証した状態遷移と計測方式は、そのまま引き継ぐ。
+v2 は、その制約を外し、普段使う技術 stack（Vite + React 19 + TypeScript + Mantine + Cloudflare Workers（静的アセット付き））で作り直す。v1 で検証した状態遷移と計測方式は、そのまま引き継ぐ。
 
 ## 2. 目的
 
@@ -19,8 +19,8 @@ v2 は、その制約を外し、普段使う技術 stack（Vite + React 19 + Ty
 
 | 区分 | 内容 |
 |---|---|
-| 対象 | ブラウザで動く画面（React + Mantine）、ベスト記録の保存、SHINODA の Cloudflare アカウントの Cloudflare Pages への配信、テストと CI |
-| 任意 | 結果への一言コメント（AI）。Cloudflare Pages Functions から Workers AI のオープンウェイトモデルを呼ぶ（FR-10）。ゲーム本体の後に足す機能 |
+| 対象 | ブラウザで動く画面（React + Mantine）、ベスト記録の保存、SHINODA の Cloudflare アカウントの Cloudflare Workers（静的アセット付き） への配信、テストと CI |
+| 任意 | 結果への一言コメント（AI）。Cloudflare Workers から Workers AI のオープンウェイトモデルを呼ぶ（FR-10）。ゲーム本体の後に足す機能 |
 | 対象外 | ログイン、ユーザーごとのアカウント、世界ランキング（初版では作らない。後述の拡張案） |
 
 ## 4. 利用者
@@ -77,7 +77,7 @@ FR-1〜FR-8 は v1 と同じ ID・同じ内容とする（対応関係を保つ�
 
 ## 8. 拡張案（初版の対象外）
 
-- 世界ランキング: Pages Functions + D1 に、ニックネームと平均を保存する。不正な値の検査とレート制限が要るため、別の要件として切り出す
+- 世界ランキング: Worker + D1 に、ニックネームと平均を保存する。不正な値の検査とレート制限が要るため、別の要件として切り出す
 - PWA 化（ホーム画面に追加、オフライン動作）
 - 結果の共有用画像の生成
 
@@ -85,8 +85,8 @@ FR-1〜FR-8 は v1 と同じ ID・同じ内容とする（対応関係を保つ�
 
 | # | 事項 | 決定 |
 |---|---|---|
-| 1 | 配信方式 | Cloudflare Pages。デプロイ先は SHINODA の Cloudflare アカウント（アカウント ID などの具体値は文書に書かない） |
-| 2 | AI の提供元 | Cloudflare Workers AI のオープンウェイトモデル。画面 → Pages Functions → Workers AI バインディング（`env.AI`）の構成で、API キーは使わない |
+| 1 | 配信方式 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント（アカウント ID などの具体値は文書に書かない） |
+| 2 | AI の提供元 | Cloudflare Workers AI のオープンウェイトモデル。画面 → Worker → Workers AI バインディング（`env.AI`）の構成で、API キーは使わない |
 | 3 | AI の位置づけ | ゲーム本体の後に足す機能。失敗・遅延してもゲームと結果表示は変わらない |
 | 4 | AI への入力と出力 | 入力は5回の記録と平均・最速の数値だけ。出力は日本語で1〜2文 |
 | 5 | 不正利用対策 | 回数制限を付ける（NFR-10） |
@@ -95,10 +95,10 @@ FR-1〜FR-8 は v1 と同じ ID・同じ内容とする（対応関係を保つ�
 
 | # | 事項 | 候補・進め方 |
 |---|---|---|
-| 1 | Workers AI のモデル名 | カタログから日本語に強い多言語モデルを選び、実際に日本語の出力を試してから決める。モデル名は環境変数 `AI_MODEL` で差し替えられる形にする |
-| 2 | 回数制限の方式と値 | Cloudflare の Rate Limiting ルールか、Functions 内のカウンター（KV など）か。1日あたりの上限は、Workers AI の無料枠を確かめてから決める |
+| 1 | Workers AI のモデル名 | **決定**: `@cf/google/gemma-4-26b-a4b-it`。推論を切る `chat_template_kwargs: { enable_thinking: false }` を必ず付ける（付けないと本文が空になる）。4モデルを日本語で比べた結果は `notes/ai-model-selection.md`。モデル名は環境変数 `AI_MODEL` で差し替えられる形にする |
+| 2 | 回数制限の方式と値 | **方式は決定**: Workers の `ratelimits` バインディングで利用者（IP）ごとに制限し、1日の総量は Workers AI の無料枠（1日 10,000 Neurons。gemma-4 で約 5,800 回）で止める。自作のカウンター（KV など）は使わない。具体的な値は未決。有料プランだと無料枠を超えても止まらないので、プランを確かめる |
 | 3 | Mantine などの版 | 初期化のときに固定する |
 | 4 | CI | 共通の Reusable Workflowを使うか、`ci.yml` に直接書くか |
-| 5 | デプロイの起動 | 手動の `wrangler pages deploy` か、Git 連携による自動デプロイか |
+| 5 | デプロイの起動 | 手動の `wrangler deploy` か、Git 連携による自動デプロイか |
 | 6 | Fallow（未使用コード・循環依存の検査）を CI に入れるか | 継続運用するなら入れる。初版は report-only で始める |
 | 7 | v1 のベスト記録との互換 | 保存キー・形は v1 と同じにするが、別オリジンなので引き継ぎは起きない |

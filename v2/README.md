@@ -14,7 +14,7 @@
 | ビルド | なし（`index.html` を直接開く） | Vite |
 | 読み込み | `<script src>` | ES モジュール |
 | テスト | `node --test` | vitest + Playwright |
-| 配信 | ローカル | Cloudflare Pages（SHINODA の Cloudflare アカウント） |
+| 配信 | ローカル | Cloudflare Workers（静的アセット付き。SHINODA の Cloudflare アカウント） |
 | 分担 | 4人が1ファイルずつ | 1人 |
 | 追加機能 | なし | ダーク配色、任意で AI の一言コメント（Workers AI） |
 
@@ -25,7 +25,7 @@
 | 人 | 担当 | 指示書 |
 |---|---|---|
 | OKE | 土台（雛形・`.npmrc`・依存）→ 画面の部品 → `App.tsx`、PR のマージ | [tasks/OKE.md](tasks/OKE.md) |
-| SHINODA | `logic.ts` の移植 → AI コメント（Workers AI）→ Cloudflare Pages への公開 | [tasks/SHINODA.md](tasks/SHINODA.md) |
+| SHINODA | `logic.ts` の移植 → AI コメント（Workers AI）→ Cloudflare Workers（静的アセット付き） への公開 | [tasks/SHINODA.md](tasks/SHINODA.md) |
 | NOBU | `timer.ts` の移植 → `useGame` フック → E2E（Playwright） | [tasks/NOBU.md](tasks/NOBU.md) |
 | HORIUCHI | `storage.ts` の移植 → vitest の設定 → CI と Dependabot | [tasks/HORIUCHI.md](tasks/HORIUCHI.md) |
 
@@ -48,7 +48,7 @@
 
 - Vite + React 19 + TypeScript
 - Mantine（`@mantine/core`、`@mantine/hooks`）
-- Cloudflare Pages（静的配信 + Pages Functions）、Workers AI（任意の一言コメント。API キー不要）
+- Cloudflare Workers（静的アセット + Worker）、Workers AI（任意の一言コメント。API キー不要）
 - vitest、Testing Library、Playwright
 - GitHub Actions（`npm ci`、`npm audit --audit-level=high`）、Dependabot
 

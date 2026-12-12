@@ -13,7 +13,7 @@
 ## やること
 
 1. **段階0はほかの3人の前提です。最初に1人で終わらせて main に入れてください。**
-   - 手順は `03_STRUCTURE.md` 5章の 1〜4。`.npmrc`（`ignore-scripts=true`・`audit-level=high`・`save-exact=true`）を依存より先に置きます。
+   - 雛形は `npm create cloudflare@latest -- --framework=react` で作ります（Workers + React）。手順は `03_STRUCTURE.md` 5章の 1〜4。`.npmrc`（`ignore-scripts=true`・`audit-level=high`・`save-exact=true`）を依存より先に置きます。
    - `package-lock.json` はコミットします。依存は 4章の表のものだけを入れます。
 2. 段階1の部品は表示だけにし、状態を持たせません。`logic.ts` の型（`GameState` など）を props で受け取ります。
 3. 段階2は、NOBU さんの `useGame` が main に入ってから始めます。

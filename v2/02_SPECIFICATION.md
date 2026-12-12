@@ -1,6 +1,6 @@
 # 仕様書（v2）
 
-- 対象: 反応速度ゲーム v2（Vite + React 19 + TypeScript + Mantine + Cloudflare Pages）
+- 対象: 反応速度ゲーム v2（Vite + React 19 + TypeScript + Mantine + Cloudflare Workers（静的アセット付き））
 - 作成日: 2026-12-12
 - 前提文書: `01_REQUIREMENTS.md`
 - 土台: v1（このリポジトリの直下）の `02_SPECIFICATION.md`、`feat/logic` ブランチの `logic.js`・`tests/logic.test.js`・`statechart/`
@@ -15,7 +15,7 @@
 | 計測・タイマー | `src/timer.ts` | 待機時間の決定と、合図の時刻取得 | `timer.js` に型を付ける。取り消し関数は何度呼んでも安全のまま |
 | 保存 | `src/storage.ts` | ベスト記録の読み込み・更新・保存。失敗しても例外を投げない | `storage.js` に型を付ける |
 | 画面 | `src/App.tsx`、`src/components/*`、`src/hooks/useGame.ts` | 状態を描画し、入力を状態遷移に流す | 新規（v1 の `app.js`・`index.html`・`style.css` の置き換え） |
-| AI コメント（任意） | `functions/api/comment.ts` | Cloudflare Pages Functions。`POST /api/comment` を受け、Workers AI（`env.AI`）に問い合わせる | 新規 |
+| AI コメント（任意） | `worker/index.ts` | Cloudflare Workers。`POST /api/comment` を受け、Workers AI（`env.AI`）に問い合わせる | 新規 |
 
 - ES モジュール（`import` / `export`）を使う。v1 の `module.exports` の分岐と、グローバルへの配置は廃止する。
 - `logic.ts` は DOM・タイマー・`localStorage` に触らない。`timer.ts` の乱数と `storage.ts` の保存先は、テストで差し替えられるよう引数で受け取る（v1 と同じ）。
@@ -150,14 +150,14 @@ v1 と同じ。
 
 | 項目 | 内容 |
 |---|---|
-| 構成 | 画面 → Cloudflare Pages Functions（`functions/api/comment.ts`）→ Workers AI バインディング（`env.AI`）。API キーは不要で、画面側のコードに秘密情報を置かない |
+| 構成 | 画面 → Cloudflare Workers（`worker/index.ts`）→ Workers AI バインディング（`env.AI`）。API キーは不要で、画面側のコードに秘密情報を置かない |
 | 呼び出し | `finished` に入ったとき、画面から `POST /api/comment` を1回だけ呼ぶ |
 | リクエスト | `{ "times": number[], "average": number, "fastest": number }`。5回の記録と平均・最速の数値だけを送る。個人情報は送らない（NFR-10） |
-| 検査（Functions 側） | `times` は整数の配列で、長さが 5、各値が 0〜10000。範囲外は 400 を返す。`average`・`fastest` は `times` から再計算し、送られた値は使わない |
-| モデル | Workers AI のオープンウェイトモデル。モデル名は環境変数 `AI_MODEL` で指定し、コードに固定しない。どのモデルにするかは未決（`01_REQUIREMENTS.md` の未決 1。日本語に強い多言語モデルを選び、実際に日本語の出力を試してから決める） |
+| 検査（Worker 側） | `times` は整数の配列で、長さが 5、各値が 0〜10000。範囲外は 400 を返す。`average`・`fastest` は `times` から再計算し、送られた値は使わない |
+| モデル | Workers AI のオープンウェイトモデル。モデル名は環境変数 `AI_MODEL` で指定し、コードに固定しない。既定は `@cf/google/gemma-4-26b-a4b-it`。`chat_template_kwargs: { enable_thinking: false }` を必ず付ける（`notes/ai-model-selection.md`） |
 | 出力 | 日本語で1〜2文。80文字以内に切り詰める |
 | プロンプト | 「平均 X ms、最速 Y ms。日本語で1〜2文、励ます一言を」程度の固定文。利用者の入力文を含めない |
-| 回数制限 | 付ける（NFR-10）。無料枠を超えると失敗または課金になるため。方式と値は未決（`01_REQUIREMENTS.md` の未決 2）。制限に当たった場合は、画面がコメント欄を出さない |
+| 回数制限 | 付ける（NFR-10）。無料枠を超えると失敗または課金になるため。`ratelimits` バインディングで IP ごとに制限する。値は未決（`01_REQUIREMENTS.md` の未決 2）。制限に当たった場合は、画面がコメント欄を出さない |
 | タイムアウト | 3 秒で打ち切る。画面側の `fetch` にも `AbortSignal.timeout` を付ける |
 | 失敗時 | 画面はコメント欄を出さない。エラーは画面に表示しない。ゲームと結果表示は変わらない（AC-9） |
 
@@ -165,11 +165,11 @@ v1 と同じ。
 
 | 環境 | 手段 |
 |---|---|
-| ローカル | `npm run dev`（Vite）。Functions と AI バインディングを含めた確認は `wrangler pages dev` で行う。Workers AI をローカルから呼べるかは、初期化のときに実際に確かめる |
-| 本番 | Cloudflare Pages。デプロイ先は SHINODA の Cloudflare アカウント。静的ファイル（`dist`）と Functions（`functions/`）を配信する |
-| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）を宣言する |
+| ローカル | `npm run dev`（Vite）。Worker と AI バインディングを含めた確認は `wrangler dev` で行う。Workers AI をローカルから呼べるかは、初期化のときに実際に確かめる |
+| 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
+| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）と `ratelimits` バインディングを宣言する |
 | 変数 | `AI_MODEL` は var。`.dev.vars.example` に項目名だけ書く。秘密情報はない |
-| デプロイの起動 | 手動（`wrangler pages deploy`）か、Git 連携の自動デプロイか。初期化のときに決める（`01_REQUIREMENTS.md` の未決 5） |
+| デプロイの起動 | 手動（`wrangler deploy`）か、Git 連携の自動デプロイか。初期化のときに決める（`01_REQUIREMENTS.md` の未決 5） |
 
 ## 11. 検証仕様
 

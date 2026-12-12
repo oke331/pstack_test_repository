@@ -23,7 +23,7 @@ v2/
 ├── vite.config.ts                 # React
 ├── vitest.config.ts
 ├── playwright.config.ts
-├── wrangler.jsonc                 # Pages の設定（出力先 dist）、AI バインディング、var
+├── wrangler.jsonc                 # Workers の設定（静的アセット dist、AI・ratelimits バインディング、var）
 ├── .dev.vars.example              # 項目名のみ（AI_MODEL）
 ├── index.html                     # Vite のエントリ
 ├── statechart/                    # v1 の feat/logic から流用（TLA+ 仕様と chart.mmd）
@@ -41,9 +41,8 @@ v2/
 │   │   └── AiComment.tsx          # 【任意】一言コメント
 │   ├── api/
 │   │   └── comment.ts             # 画面側の fetch（タイムアウト付き）
-├── functions/                     # 【任意】Cloudflare Pages Functions
-│   └── api/
-│       └── comment.ts             # POST /api/comment（検査・回数制限・Workers AI）
+├── worker/                        # 【任意】Cloudflare Workers のコード
+│   └── index.ts                   # POST /api/comment（検査・回数制限・Workers AI）
 ├── tests/
 │   ├── logic.test.ts              # v1 tests/logic.test.js の移植
 │   ├── timer.test.ts
@@ -64,7 +63,7 @@ v2/
 | `src/hooks/useGame.ts` | `useReducer(next)`、`waiting` の間のタイマー、`finished` での保存を束ねる | `useGame()`（状態、`press`、`start`、ベスト記録を返す） | 4.2, 7章, 8章 |
 | `src/App.tsx` | `pointerdown`・`keydown` を `useGame` に流し、`Stage` と `ResultPanel` を切り替える | なし | 5章 |
 | `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
-| `functions/api/comment.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `onRequestPost` | 9章 |
+| `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `fetch`（`/api/comment` を振り分け） | 9章 |
 
 - 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
 - `components/*` は `logic`・`timer`・`storage` を直接呼ばない。`useGame` の返り値だけを受け取る。
@@ -92,9 +91,10 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | `react` / `react-dom` | 画面 | 本番 |
 | `@mantine/core` / `@mantine/hooks` | UI 部品とテーマ | 本番 |
 | `vite` / `@vitejs/plugin-react` | ビルド・開発サーバー | 開発 |
+| `@cloudflare/vite-plugin` | Vite の開発サーバーで Worker と静的アセットを一緒に動かす | 開発 |
 | `typescript` | 型検査 | 開発 |
-| `wrangler` | Pages へのデプロイ（`wrangler pages deploy`）とローカル確認（`wrangler pages dev`） | 開発 |
-| `@cloudflare/workers-types` | Functions と `env.AI` の型 | 開発 |
+| `wrangler` | Workers へのデプロイ（`wrangler deploy`）とローカル確認（`wrangler dev`） | 開発 |
+| `@cloudflare/workers-types` | Worker と `env.AI`・`ratelimits` の型 | 開発 |
 | `vitest` / `@testing-library/react` / `jsdom`（または `happy-dom`） | 単体テスト | 開発 |
 | `@playwright/test` | E2E | 開発 |
 
@@ -108,7 +108,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 
 | # | やること | 完了の目安 |
 |---|---|---|
-| 1 | `npm create vite`（React + TypeScript）で雛形を作る | `npm run dev` で空の画面が出る |
+| 1 | `npm create cloudflare@latest -- --framework=react`（Workers + React + TypeScript）で雛形を作る | `npm run dev` で空の画面が出る |
 | 2 | 先に `.npmrc` を置く: `ignore-scripts=true`、`audit-level=high`、`save-exact=true` | `.npmrc` がある状態で依存を入れる |
 | 3 | `.gitignore` に lockfile が入っていないことを確かめる。`package-lock.json` をコミット対象にする | `git status` に lockfile が出る |
 | 4 | 依存を入れる（4章）。ビルドスクリプトが要る依存は、`npm rebuild <pkg> --ignore-scripts=false --foreground-scripts` で個別に許可する | `npm run build` が通る |
@@ -116,8 +116,8 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | 6 | `.github/workflows/ci.yml` を置く（6章） | CI が緑 |
 | 7 | `.github/dependabot.yml` を置く（npm、weekly、`/`） | Dependabot が有効 |
 | 8 | 画面（`App.tsx`・`components/*`・`useGame.ts`）を実装する | V-1〜V-9 が通る |
-| 9 | 【任意】Pages Functions と AI コメントを実装する（ゲーム本体の完成後） | V-11 が通る |
-| 10 | SHINODA の Cloudflare アカウントの Cloudflare Pages に公開する（6.1） | 本番の URL で V-1〜V-9 を確かめる |
+| 9 | 【任意】Worker と AI コメントを実装する（ゲーム本体の完成後） | V-11 が通る |
+| 10 | SHINODA の Cloudflare アカウントの Cloudflare Workers（静的アセット付き） に公開する（6.1） | 本番の URL で V-1〜V-9 を確かめる |
 
 - `husky` のように `prepare` で動く依存を入れる場合は、`npm rebuild` ではルートの `prepare` が動かないので、`npm run prepare` を実行する。CI のクリーン環境でも同じ工程が要る。
 - Playwright のブラウザは、`npx playwright install` で別に入れる（`postinstall` には頼らない）。
@@ -132,7 +132,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
 | Dependabot | `.github/dependabot.yml` に npm、weekly、ディレクトリ `/` |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
-| AI の回数制限 | `functions/api/comment.ts` で付ける（NFR-10）。方式と値は未決 |
+| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って付ける（NFR-10）。値は未決 |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
 
@@ -140,10 +140,10 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 
 | 項目 | 内容 |
 |---|---|
-| デプロイ先 | Cloudflare Pages。SHINODA の Cloudflare アカウントを使う。アカウント ID などの具体値は文書に書かない |
-| 準備 | `wrangler login` で SHINODA のアカウントにログインしておく。Pages のプロジェクト名は初期化のときに決める |
-| 構成 | 静的ファイルは `dist`、Functions は `functions/` から配信する。`wrangler.jsonc` に出力先と AI バインディング（名前 `AI`）を書く |
-| デプロイの起動 | 手動（`wrangler pages deploy dist`）か、Git 連携の自動デプロイか。初期化のときに決める。自動にする場合は「`main` へのマージ = 本番」「feature ブランチの push = Preview」に一本化し、マージ後に本番へ反映されたことを確かめる |
+| デプロイ先 | Cloudflare Workers（静的アセット付き）。SHINODA の Cloudflare アカウントを使う。アカウント ID などの具体値は文書に書かない |
+| 準備 | `wrangler login` で SHINODA のアカウントにログインしておく。Worker 名は初期化のときに決める |
+| 構成 | 1つの Worker で、静的アセット（`dist`）と `worker/index.ts` を配信する。`wrangler.jsonc` に静的アセットの設定、AI バインディング（名前 `AI`）、`ratelimits` バインディングを書く |
+| デプロイの起動 | 手動（`wrangler deploy`）か、Git 連携の自動デプロイか。初期化のときに決める。自動にする場合は「`main` へのマージ = 本番」「feature ブランチの push = Preview」に一本化し、マージ後に本番へ反映されたことを確かめる |
 | 反映の確認 | デプロイ後は、本番の URL で V-1〜V-9 を確かめる。動作確認は、本番ではなく Preview で先に行う |
 | AI の注意 | Workers AI は、無料枠を超えると失敗または課金になる。回数制限を入れてから公開する |
 
@@ -179,10 +179,10 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | FR-7 | 8章 | `storage.ts`、`useGame.ts` |
 | FR-8 | 2章, 5章 | `logic.ts`、`App.tsx` |
 | FR-9 | 6章 | `main.tsx`、`Stage.tsx` |
-| FR-10 | 9章 | `functions/api/comment.ts`、`AiComment.tsx`、`api/comment.ts` |
+| FR-10 | 9章 | `worker/index.ts`、`AiComment.tsx`、`api/comment.ts` |
 | NFR-1 | 4章 | `timer.ts` |
 | NFR-2 | 8章 | `storage.ts` |
 | NFR-3 | 6章 | `Stage.tsx`、`ResultPanel.tsx` |
 | NFR-4〜6 | 6章, 7章 | `tsconfig.json`、`ci.yml`、`.npmrc`、`tests/*` |
-| NFR-7, NFR-10 | 9章, 10章 | `wrangler.jsonc`、`functions/api/comment.ts`、`.dev.vars.example` |
+| NFR-7, NFR-10 | 9章, 10章 | `wrangler.jsonc`、`worker/index.ts`、`.dev.vars.example` |
 | NFR-8 | 5章 | `App.tsx` |
