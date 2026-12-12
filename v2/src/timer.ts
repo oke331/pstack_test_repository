@@ -15,11 +15,12 @@ export function randomDelay(random: () => number = Math.random): number {
 }
 
 /**
- * randomDelay() ミリ秒待ち、その次のフレームで onGo(at) を 1 回だけ呼ぶ。
+ * randomDelay(random) ミリ秒待ち、その次のフレームで onGo(at) を 1 回だけ呼ぶ。
  * at は requestAnimationFrame のコールバック引数（performance.now と同じ時間軸のミリ秒）。
+ * @param random randomDelay に渡す乱数。省略時は Math.random（テストで差し替える）
  * @returns 取り消し関数。待機中のタイマーとフレームの両方を止める。何回呼んでも安全。
  */
-export function scheduleGo(onGo: (at: number) => void): () => void {
+export function scheduleGo(onGo: (at: number) => void, random: () => number = Math.random): () => void {
   let cancelled = false
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   let frameId: number | null = null
@@ -43,7 +44,7 @@ export function scheduleGo(onGo: (at: number) => void): () => void {
       // cancelAnimationFrame が間に合わなかった場合の保険
       if (!cancelled) onGo(at)
     })
-  }, randomDelay())
+  }, randomDelay(random))
 
   return cancel
 }

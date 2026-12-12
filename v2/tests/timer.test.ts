@@ -67,6 +67,18 @@ describe('scheduleGo', () => {
     expect(onGo).not.toHaveBeenCalled()
   })
 
+  it('uses the injected random for the wait instead of Math.random', () => {
+    const onGo = vi.fn()
+    scheduleGo(onGo, () => 0) // 1000ms
+
+    vi.advanceTimersByTime(999)
+    expect(frames.size).toBe(0)
+
+    vi.advanceTimersByTime(1)
+    expect(frames.size).toBe(1)
+    expect(Math.random).not.toHaveBeenCalled()
+  })
+
   it('passes the rAF timestamp to onGo exactly once', () => {
     const onGo = vi.fn()
     scheduleGo(onGo)

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useGame } from '../src/hooks/useGame'
@@ -228,5 +228,103 @@ describe('useGame', () => {
     playSet(result, [300, 200, 250, 350, 400])
 
     expect(result.current.best).toEqual({ bestAverage: 100, bestSingle: 90 })
+  })
+
+  it('keeps a better record saved by another tab after mount (R2)', () => {
+    const { result } = renderGame()
+    // 別タブがマウント後に、より良い記録を保存した
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ bestAverage: 200, bestSingle: 150 }))
+
+    playSet(result, [250, 250, 250, 250, 250])
+
+    expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null')).toEqual({
+      bestAverage: 200,
+      bestSingle: 150,
+    })
+    expect(result.current.best).toEqual({ bestAverage: 200, bestSingle: 150 })
+  })
+
+  it('omits the best record display when saving fails (spec 8, R3)', () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ bestAverage: 400, bestSingle: 380 }))
+    const { result } = renderGame()
+    expect(result.current.best).toEqual({ bestAverage: 400, bestSingle: 380 })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+
+    playSet(result, [300, 200, 250, 350, 400])
+
+    expect(result.current.state.phase).toBe('finished')
+    expect(result.current.summary).toEqual({ average: 300, fastest: 200 })
+    expect(result.current.best).toEqual({ bestAverage: null, bestSingle: null })
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'ignores a press with a non-finite timestamp (%s)',
+    (at) => {
+      const { result } = renderGame()
+      act(() => result.current.start())
+      waitOut()
+      flushFrames(1000)
+
+      act(() => result.current.press(at))
+      expect(result.current.state.phase).toBe('go')
+      expect(result.current.state.times).toEqual([])
+
+      act(() => result.current.press(1200))
+      expect(result.current.state.lastMs).toBe(200)
+    },
+  )
+
+  it('ignores a non-finite press while waiting (no foul)', () => {
+    const { result } = renderGame()
+    act(() => result.current.start())
+
+    act(() => result.current.press(Number.NaN))
+
+    expect(result.current.state.phase).toBe('waiting')
+  })
+})
+
+describe('useGame GO commit timing (R1)', () => {
+  function PhaseProbe() {
+    const { state, start } = useGame()
+    return (
+      <button type="button" data-testid="phase" onClick={start}>
+        {state.phase}
+      </button>
+    )
+  }
+
+  it('shows go in the DOM within the same rAF callback that fires GO', () => {
+    const { getByTestId } = render(
+      <StrictMode>
+        <PhaseProbe />
+      </StrictMode>,
+    )
+    const phase = getByTestId('phase')
+    act(() => phase.click())
+    waitOut()
+    expect(phase.textContent).toBe('waiting')
+    expect(frames.size).toBe(1)
+
+    // act() の外で rAF を実行し、同じ tick のうちに DOM を読む。
+    // act で包むと描画が同期で流れ、本番の「次のフレームまで緑が出ない」問題が隠れる。
+    const actEnv = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const previous = actEnv.IS_REACT_ACT_ENVIRONMENT
+    actEnv.IS_REACT_ACT_ENVIRONMENT = false
+    let shownInFrame: string | null = null
+    try {
+      const pending = [...frames.values()]
+      frames.clear()
+      pending.forEach((cb) => {
+        cb(1000)
+        shownInFrame = phase.textContent
+      })
+    } finally {
+      actEnv.IS_REACT_ACT_ENVIRONMENT = previous
+    }
+
+    expect(shownInFrame).toBe('go')
   })
 })
