@@ -17,7 +17,7 @@ export function ResultPanel({ times, summary, best, onRestart }: ResultPanelProp
     ['ベスト最速', best.bestSingle],
   ]
   return (
-    <Box mih="100dvh" p="md" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+    <Box className="screen" style={{ justifyContent: 'center', alignItems: 'center' }}>
       <Paper withBorder shadow="sm" p="lg" w="100%" maw={420}>
         <Stack gap="md">
           <Title order={2}>結果</Title>

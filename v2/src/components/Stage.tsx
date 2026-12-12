@@ -67,36 +67,23 @@ export function Stage({ state, onStart }: StageProps) {
   const view = VIEWS[state.phase]
   const round = view.round(state)
   return (
-    <Box
-      mih="100dvh"
-      p="md"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        textAlign: 'center',
-        background: view.background,
-        color: view.color,
-      }}
-    >
-      <Stack align="center" gap="lg" maw="100%">
-        <Stack align="center" gap="xs" aria-live="polite">
-          <Title order={1} fz="clamp(2rem, 10vw, 4rem)" style={{ overflowWrap: 'anywhere' }}>
-            {view.message(state)}
-          </Title>
-          {round !== null && (
-            <Text fz="clamp(1.25rem, 6vw, 2rem)">
-              {round} / {ROUNDS_PER_SET}
-            </Text>
-          )}
-          {view.hint !== null && <Text fz="lg">{view.hint}</Text>}
-        </Stack>
-        {state.phase === 'idle' && (
-          <Button size="xl" onPointerDown={(event) => event.stopPropagation()} onClick={onStart}>
-            スタート
-          </Button>
+    <Box className="screen" ta="center" style={{ background: view.background, color: view.color }}>
+      <Stack align="center" justify="center" gap="xs" flex={1} aria-live="polite">
+        <Title order={1} fz="clamp(2rem, 10vw, 4rem)" style={{ overflowWrap: 'anywhere' }}>
+          {view.message(state)}
+        </Title>
+        {round !== null && (
+          <Text fz="clamp(1.25rem, 6vw, 2rem)">
+            {round} / {ROUNDS_PER_SET}
+          </Text>
         )}
+        {view.hint !== null && <Text fz="lg">{view.hint}</Text>}
       </Stack>
+      {state.phase === 'idle' && (
+        <Button size="xl" fullWidth maw={360} mx="auto" onPointerDown={(event) => event.stopPropagation()} onClick={onStart}>
+          スタート
+        </Button>
+      )}
     </Box>
   )
 }
