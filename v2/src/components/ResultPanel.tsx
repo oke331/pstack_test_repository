@@ -1,15 +1,18 @@
 import { Box, Button, List, Paper, Stack, Text, Title } from '@mantine/core'
 import type { Summary } from '../logic'
 import type { Best } from '../storage'
+import { AiComment } from './AiComment'
 
 interface ResultPanelProps {
   readonly times: readonly number[]
   readonly summary: Summary
   readonly best: Best
+  /** AI のひとこと。null・空ならコメント欄を出さない */
+  readonly comment: string | null
   readonly onRestart: () => void
 }
 
-export function ResultPanel({ times, summary, best, onRestart }: ResultPanelProps) {
+export function ResultPanel({ times, summary, best, comment, onRestart }: ResultPanelProps) {
   const rows: readonly (readonly [string, number | null])[] = [
     ['平均', summary.average],
     ['最速', summary.fastest],
@@ -35,6 +38,7 @@ export function ResultPanel({ times, summary, best, onRestart }: ResultPanelProp
               ),
             )}
           </Stack>
+          <AiComment comment={comment} />
           <Button size="lg" onPointerDown={(event) => event.stopPropagation()} onClick={onRestart}>
             もう一度
           </Button>

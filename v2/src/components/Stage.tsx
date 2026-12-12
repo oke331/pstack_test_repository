@@ -1,6 +1,7 @@
 import { Box, Button, Stack, Text, Title } from '@mantine/core'
 import { ROUNDS_PER_SET } from '../logic'
 import type { GameState, Phase } from '../logic'
+import type { Best } from '../storage'
 
 interface PhaseView {
   readonly background: string
@@ -60,12 +61,21 @@ const VIEWS: Record<Phase, PhaseView> = {
 
 interface StageProps {
   readonly state: GameState
+  /** 保存済みのベスト記録。idle の画面に出す（リロード後も見える、AC-5） */
+  readonly best: Best
   readonly onStart: () => void
 }
 
-export function Stage({ state, onStart }: StageProps) {
+export function Stage({ state, best, onStart }: StageProps) {
   const view = VIEWS[state.phase]
   const round = view.round(state)
+  const bestRows: readonly (readonly [string, number | null])[] =
+    state.phase === 'idle'
+      ? [
+          ['ベスト平均', best.bestAverage],
+          ['ベスト最速', best.bestSingle],
+        ]
+      : []
   return (
     <Box className="screen" ta="center" style={{ background: view.background, color: view.color }}>
       <Stack align="center" justify="center" gap="xs" flex={1} aria-live="polite">
@@ -78,6 +88,13 @@ export function Stage({ state, onStart }: StageProps) {
           </Text>
         )}
         {view.hint !== null && <Text fz="lg">{view.hint}</Text>}
+        {bestRows.map(([label, value]) =>
+          value === null ? null : (
+            <Text key={label} fw={600}>
+              {label}: {value} ms
+            </Text>
+          ),
+        )}
       </Stack>
       {state.phase === 'idle' && (
         <Button size="xl" fullWidth maw={360} mx="auto" onPointerDown={(event) => event.stopPropagation()} onClick={onStart}>

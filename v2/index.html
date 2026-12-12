@@ -6,7 +6,8 @@
     <title>反応速度ゲーム</title>
     <style>
       html, body { overscroll-behavior: none; }
-      body { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+      /* タップ領域（App の最上位要素）。高さは子の .screen が 100dvh で受け持つ */
+      .play-area { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; }
       .screen {
         box-sizing: border-box;
         min-height: 100dvh;
