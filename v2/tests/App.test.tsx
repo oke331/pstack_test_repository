@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
+import { RESULT_INPUT_GUARD_MS } from '../src/input'
 import { MAX_DELAY_MS } from '../src/timer'
 
 // 入力が START / PRESS のどちらに何回流れたかを数えるため、useGame の start・press を包む。
@@ -56,13 +57,27 @@ const withTimeStamp = <E extends Event>(event: E, at: number): E => {
   return event
 }
 
-const pointerDown = (target: Element, at: number, isPrimary = true) =>
+interface PointerOptions {
+  readonly isPrimary?: boolean
+  /** 0 = 左（タッチ・ペンの主接触も 0）、1 = 中、2 = 右 */
+  readonly button?: number
+}
+
+const pointerDown = (target: Element, at: number, { isPrimary = true, button = 0 }: PointerOptions = {}) =>
   act(() => {
-    fireEvent(target, withTimeStamp(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, isPrimary }), at))
+    fireEvent(
+      target,
+      withTimeStamp(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, isPrimary, button }), at),
+    )
   })
 
-const keyDown = (target: EventTarget, key: string, at: number, repeat = false) => {
-  const event = withTimeStamp(new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }), at)
+type Modifiers = Pick<KeyboardEventInit, 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'>
+
+const keyDown = (target: EventTarget, key: string, at: number, repeat = false, modifiers: Modifiers = {}) => {
+  const event = withTimeStamp(
+    new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true, ...modifiers }),
+    at,
+  )
   act(() => {
     target.dispatchEvent(event)
   })
@@ -77,7 +92,7 @@ const pressStartButton = (at: number) => {
   const button = screen.getByRole('button', { name: /^(スタート|もう一度)$/ })
   pointerDown(button, at)
   act(() => {
-    fireEvent.click(button)
+    fireEvent(button, withTimeStamp(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }), at))
   })
 }
 
@@ -88,14 +103,21 @@ const playRound = (goAt: number, ms: number) => {
   pointerDown(playArea(), goAt + ms)
 }
 
-/** idle / finished からボタンで始め、以降は画面のタップだけで 1 セットを遊び切る。 */
-const playSet = (times: readonly number[]) => {
-  pressStartButton(1)
+/**
+ * idle / finished からボタンで始め、以降は画面のタップだけで 1 セットを遊び切る。
+ * 時刻は startAt から進む。2 セット目は前のセットより後の startAt を渡す（時刻は戻らない）。
+ * @returns 最後に押した時刻（finished に入った時刻）
+ */
+const playSet = (times: readonly number[], startAt = 1): number => {
+  pressStartButton(startAt)
+  let lastAt = startAt
   times.forEach((ms, i) => {
-    const goAt = 10_000 * (i + 1)
+    const goAt = startAt + 10_000 * (i + 1)
+    lastAt = goAt + ms
     playRound(goAt, ms)
     if (i < times.length - 1) pointerDown(playArea(), goAt + ms + 500)
   })
+  return lastAt
 }
 
 const renderApp = () =>
@@ -207,10 +229,33 @@ describe('App: pointer input', () => {
     renderApp()
     pressStartButton(1)
 
-    pointerDown(playArea(), 100, false)
+    pointerDown(playArea(), 100, { isPrimary: false })
 
     expect(phase()).toBe('waiting')
     expect(spies.press).not.toHaveBeenCalled()
+  })
+
+  // #33: 右クリック・中クリックは START / PRESS にしない（タッチ・ペンの主接触は button 0）
+  it.each([
+    [1, 'middle'],
+    [2, 'right'],
+  ])('ignores a non-left button (%i, %s) while waiting and after the go signal', (button) => {
+    renderApp()
+    pressStartButton(1)
+
+    pointerDown(playArea(), 2, { button })
+    expect(phase()).toBe('waiting')
+
+    waitOut()
+    flushFrames(5_000)
+    pointerDown(playArea(), 5_100, { button })
+    expect(phase()).toBe('go')
+    expect(spies.press).not.toHaveBeenCalled()
+
+    // 対照: 同じ送り方の左ボタンは受け付ける
+    pointerDown(playArea(), 5_200)
+    expect(spies.press).toHaveBeenCalledWith(5_200)
+    expect(phase()).toBe('roundResult')
   })
 
   it('a pointerdown on the how-to list in idle does not start (reading or scrolling it)', () => {
@@ -282,6 +327,41 @@ describe('App: keyboard input', () => {
     spies.start.mockClear()
 
     keyDown(document.body, key, 99_000)
+
+    expect(phase()).toBe('waiting')
+    expect(spies.start).toHaveBeenCalledTimes(1)
+  })
+
+  // #33: ブラウザや OS のショートカット（Ctrl / Alt / Meta との組み合わせ）は入力にしない。ページの既定の動作も止めない
+  describe.each(['ctrlKey', 'altKey', 'metaKey'] as const)('with %s held', (modifier) => {
+    it.each([' ', 'Enter'])('%j does not start in idle and is left to the browser', (key) => {
+      renderApp()
+
+      const event = keyDown(window, key, 1, false, { [modifier]: true })
+
+      expect(phase()).toBe('idle')
+      expect(spies.start).not.toHaveBeenCalled()
+      expect(event.defaultPrevented).toBe(false)
+    })
+
+    it.each([' ', 'Enter'])('%j does not press after the go signal', (key) => {
+      renderApp()
+      pressStartButton(1)
+      waitOut()
+      flushFrames(5_000)
+
+      keyDown(window, key, 5_100, false, { [modifier]: true })
+
+      expect(phase()).toBe('go')
+      expect(spies.press).not.toHaveBeenCalled()
+    })
+  })
+
+  // Shift はショートカットに使われにくく、押したままでも遊べるよう受け付ける
+  it.each([' ', 'Enter'])('Shift + %j still starts', (key) => {
+    renderApp()
+
+    keyDown(window, key, 1, false, { shiftKey: true })
 
     expect(phase()).toBe('waiting')
     expect(spies.start).toHaveBeenCalledTimes(1)
@@ -379,6 +459,67 @@ describe('App: buttons', () => {
   })
 })
 
+// #33: 最終回の連打で、出たばかりの結果画面が消えない（仕様 5 章）
+describe('App: result screen input guard', () => {
+  it.each([' ', 'Enter'])('%j right after the set ends is ignored, and starts once the guard has passed', (key) => {
+    renderApp()
+    const finishedAt = playSet([200, 210, 220, 230, 240])
+    spies.start.mockClear()
+
+    keyDown(document.body, key, finishedAt + 1)
+    keyDown(document.body, key, finishedAt + RESULT_INPUT_GUARD_MS - 1)
+    expect(phase()).toBe('finished')
+    expect(spies.start).not.toHaveBeenCalled()
+    expect(pending[0]?.signal.aborted).toBe(false)
+
+    keyDown(document.body, key, finishedAt + RESULT_INPUT_GUARD_MS)
+    expect(phase()).toBe('waiting')
+    expect(spies.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('a quick second Space after finishing the set with Space keeps the result screen', () => {
+    renderApp()
+    keyDown(window, ' ', 1)
+    let lastAt = 1
+    for (let round = 1; round <= 5; round += 1) {
+      const goAt = 10_000 * round
+      waitOut()
+      flushFrames(goAt)
+      lastAt = goAt + 200
+      keyDown(window, ' ', lastAt)
+      if (round < 5) keyDown(window, ' ', lastAt + 500)
+    }
+    expect(phase()).toBe('finished')
+
+    keyDown(window, ' ', lastAt + 80)
+
+    expect(phase()).toBe('finished')
+    expect(screen.getByRole('heading', { name: '結果' })).toBeTruthy()
+  })
+
+  it('もう一度 right after the set ends is ignored (a quick tap that lands on the new button)', () => {
+    renderApp()
+    const finishedAt = playSet([200, 210, 220, 230, 240])
+    spies.start.mockClear()
+
+    pressStartButton(finishedAt + 100)
+    expect(phase()).toBe('finished')
+    expect(spies.start).not.toHaveBeenCalled()
+
+    pressStartButton(finishedAt + RESULT_INPUT_GUARD_MS)
+    expect(phase()).toBe('waiting')
+    expect(spies.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not delay the スタート button or keys in idle', () => {
+    renderApp()
+
+    keyDown(window, ' ', 1)
+
+    expect(phase()).toBe('waiting')
+  })
+})
+
 describe('App: screens', () => {
   it('shows the best record on the idle screen after a reload (AC-5)', () => {
     window.localStorage.setItem('reaction-game:best', JSON.stringify({ bestAverage: 300, bestSingle: 250 }))
@@ -400,10 +541,14 @@ describe('App: screens', () => {
     expect(spies.fetchComment).toHaveBeenCalledTimes(1)
     expect(spies.fetchComment.mock.calls[0]?.[0]).toEqual([200, 210, 220, 230, 240])
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+    // 届くまでは「考えています」のカードを出す
+    expect(screen.getByTestId('ai-comment-loading')).toBeTruthy()
 
     await act(async () => pending[0]?.resolve('いい反応です'))
 
     expect(screen.getByTestId('ai-comment').textContent).toBe('いい反応です')
+    expect(screen.getByText('AI からのひとこと')).toBeTruthy()
+    expect(screen.queryByTestId('ai-comment-loading')).toBeNull()
   })
 
   it('shows no comment text when the AI returns nothing', async () => {
@@ -414,16 +559,18 @@ describe('App: screens', () => {
 
     expect(screen.getByRole('heading', { name: '結果' })).toBeTruthy()
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+    expect(screen.queryByTestId('ai-comment-loading')).toBeNull()
+    expect(screen.queryByTestId('ai-comment-card')).toBeNull()
   })
 
-  it('the result screen has an empty live region before the comment arrives, and the comment lands in it (R7)', async () => {
+  it('the result screen has one live region from the start, holding the loading card, and the comment lands in it (R7)', async () => {
     renderApp()
     playSet([200, 210, 220, 230, 240])
 
     const regions = document.querySelectorAll('[aria-live]')
     expect(regions).toHaveLength(1)
     const region = regions[0]
-    expect(region?.textContent).toBe('')
+    expect(region?.contains(screen.getByTestId('ai-comment-loading'))).toBe(true)
 
     await act(async () => pending[0]?.resolve('いい反応です'))
 
@@ -474,11 +621,12 @@ describe('App: screens', () => {
     await act(async () => pending[0]?.resolve('1 回目'))
     expect(screen.getByTestId('ai-comment').textContent).toBe('1 回目')
 
-    playSet([300, 310, 320, 330, 340])
+    playSet([300, 310, 320, 330, 340], 100_000)
 
     expect(spies.fetchComment).toHaveBeenCalledTimes(2)
     expect(spies.fetchComment.mock.calls[1]?.[0]).toEqual([300, 310, 320, 330, 340])
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+    expect(screen.getByTestId('ai-comment-loading')).toBeTruthy()
     await act(async () => pending[1]?.resolve('2 回目'))
     expect(screen.getByTestId('ai-comment').textContent).toBe('2 回目')
   })

@@ -113,12 +113,13 @@ v1 と同じ。
 
 | 入力 | 動作 |
 |---|---|
-| 画面全体への `pointerdown` | `waiting`・`go`・`roundResult`・`foul` なら PRESS。`idle`・`finished` では何もしない |
-| Space / Enter キー | `idle`・`finished` なら START、それ以外は PRESS。`event.repeat` は無視する（NFR-8） |
-| 「スタート」「もう一度」ボタン | START（`click` で受ける） |
+| 画面全体への `pointerdown` | `waiting`・`go`・`roundResult`・`foul` なら PRESS。`idle`・`finished` では何もしない。左ボタン（`event.button === 0`。タッチ・ペンの主接触も 0）の主ポインター（`event.isPrimary`）だけを受け、右・中クリックは無視する |
+| Space / Enter キー | `idle`・`finished` なら START、それ以外は PRESS。`event.repeat` は無視する（NFR-8）。Ctrl / Alt / Meta を押しながらのキーは無視し、ブラウザ・OS のショートカットに任せる（`preventDefault` もしない）。Shift は受け付ける |
+| 「スタート」「もう一度」ボタン | START（`click` で受ける。ブラウザは左ボタン以外で `click` を出さない） |
 
 - 新しいセットを始める（START）のは、ボタンとキーだけ。`idle`・`finished` の画面は1画面に収まらないことがあり（横向き・文字の拡大）、スクロールを始めた指の `pointerdown` を START と区別できないため、画面へのタップでは始めない。
 - 計測と進行（PRESS）は、反応時間を正しく取るため `pointerdown` の `event.timeStamp` のまま受ける。
+- 結果画面の入力無視: `finished` に入ってから `RESULT_INPUT_GUARD_MS`（500ms、`src/input.ts`）のあいだは、キーと「もう一度」の START を無視する。最終回の連打（キーの押し直しや、出たばかりの「もう一度」に重なったタップ）で、結果画面がすぐ消えないようにするため。時間は、セットを終えた PRESS と START の `event.timeStamp` の差で測る。`idle` の START には設けない。
 - `pointerdown` と `keydown` のハンドラーは、`App.tsx` の最上位の要素に1つずつ置く。
 - ボタンの `pointerdown` が画面全体のハンドラーにも届かないよう、ボタン側で `stopPropagation` を呼ぶ。
 
@@ -129,7 +130,7 @@ v1 と同じ。
 | ルート | `main.tsx` で `MantineProvider` を置き、`defaultColorScheme="auto"` で OS に追従する（FR-9） |
 | 背景色 | 状態ごとに切り替える。待機=赤系、合図=緑系、フライング=橙系、それ以外=テーマの標準色。Mantine のテーマ色（`red`・`green`・`orange`）を使い、ライト・ダークの両方で文字のコントラストを保つ |
 | 文字 | 大きな `Title` / `Text` で、状態・ミリ秒・「n / 5」を表示する |
-| 結果画面 | `Paper` に5回の記録の一覧、平均、最速、ベスト記録を並べる。「もう一度」ボタンを置く |
+| 結果画面 | `Paper` に、上から「結果」の見出し、平均・最速、AI コメント欄（9.1）、5回の記録の一覧、ベスト記録、「もう一度」ボタンの順に並べる |
 | 幅 | 375px で横スクロールが出ない（NFR-3） |
 | アクセシビリティ | 状態の変化を `aria-live="polite"` の領域で伝える。遊び方は変化ではないので、この領域の外に置く |
 
@@ -210,6 +211,24 @@ v1 と同じ。
 | タイムアウト | 3 秒で打ち切る。画面側の `fetch` にも 5 秒のタイムアウトを付ける。呼び出し側の `signal` とまとめるのに `AbortSignal.any` は使わない（Safari 17.4 から。16.4〜17.3 では例外になる）。`AbortController` 1 つを、呼び出し側の abort と `setTimeout` のどちらでも abort し、終わったらタイマーと登録を外す |
 | 失敗時 | 画面はコメント欄を出さない。エラーは画面に表示しない。ゲームと結果表示は変わらない（AC-9） |
 
+### 9.1 画面の表示（コメント欄）
+
+コメント欄は 3 つの状態を持つ。状態は `useAiComment`（`src/hooks/useAiComment.ts`）が `{ status: 'loading' | 'ready' | 'none', text? }` で返し、`AiComment`（`src/components/AiComment.tsx`）が描く。
+
+| 状態 | いつ | 表示 |
+|---|---|---|
+| `loading` | `finished` に入った最初の描画から、そのセットの返事が来るまで | カードに小さな `Loader` と「AI がコメントを考えています…」（`data-testid="ai-comment-loading"`） |
+| `ready` | コメントの文が届いた | カードに小さな太字のラベル「AI からのひとこと」と、本文（`lg`、薄い色にしない）。本文だけを持つ要素に `data-testid="ai-comment"` |
+| `none` | `finished` 以外、AI 停止中（204）、回数制限（429）、失敗、タイムアウト、中断（「もう一度」）、空の文 | カードを出さない（AC-9） |
+
+| 項目 | 内容 |
+|---|---|
+| 置き場所 | 結果画面の平均・最速のすぐ下、5回の記録の一覧より上。375×812 の縦画面でスクロールせずに見える。「もう一度」ボタンの直前には置かない |
+| カード | Mantine の `Paper`（枠線あり、左の枠を太く）。背景は `--mantine-color-blue-light`、枠は `--mantine-color-blue-outline`、ラベルと読み込み中の文言は `--mantine-color-blue-light-color`。ライト・ダークのどちらでも、ラベルと本文は背景に対して 4.5:1 以上。`Alert` は `role="alert"`（割り込みの読み上げ）になるので使わない |
+| 幅 | 区切りのない長い文でも `overflow-wrap: anywhere` で折り返し、375px で横スクロールを出さない（V-9）。横向き（667×375）でも崩れない |
+| 読み上げ | `aria-live="polite"` の領域を結果画面の最初から 1 つだけ置き、カードはその中に出し入れする（本文と同時に領域を差し込むと読み上げられないため）。読み込み中の文言は最初に 1 回だけ読まれる（`Loader` は `aria-hidden`、回っても DOM は変わらない）。本文が届くと同じ領域の中身が「ラベル＋本文」に替わって読まれる |
+| リクエスト | 1 セットにつき 1 回。StrictMode の二重実行でも重ねない。「もう一度」とアンマウントで中断し、遅れて届いた返事は使わない。例外は投げない |
+
 ## 10. 配信
 
 | 環境 | 手段 |
@@ -218,6 +237,7 @@ v1 と同じ。
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
 | バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`migrations` の `new_sqlite_classes`）を宣言する |
 | 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT` は var。開発用の `AI_STUB` は `wrangler.jsonc` に書かない。`.dev.vars.example` に 5 つの項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
+| CSP | `index.html` の `<meta http-equiv="Content-Security-Policy">` で付ける（AI の出力を表示するページの多層防御）。`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`。`style-src` の `'unsafe-inline'` は Mantine が実行時に入れる `<style>` のため。開発サーバーの React Refresh のインラインスクリプトは Vite がこの meta より前に入れるので、`npm run dev` もこのまま動く。E2E が本番ビルドで違反の無いことを確かめる |
 | デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1 |
 
 ## 11. 検証仕様
@@ -237,6 +257,6 @@ v1 の V-1〜V-7 を引き継ぎ、v2 で加わるものを足す。
 | V-9 | 画面幅 375px で一通り遊ぶ | 横スクロールが出ない | NFR-3 | E2E |
 | V-10 | フライング直後に待機時間が過ぎるのを待つ | 古いタイマーで合図が出ない（`NoTimerOutsideWaiting`） | 2.1 | 単体（フェイクタイマー）+ E2E |
 | V-12 | スマホのエミュレーション（iPhone・Android、`hasTouch`）で、タップだけで1セット遊ぶ（開始は「スタート」「もう一度」のタップ）。連打・長押し・2本指タップ、横向き（667×375）で `idle` のボタン以外に触れる操作も試す | 最後まで遊べ、拡大・長押しメニュー・文字選択・2重計測が起きない。ボタン以外に触れても新しいセットは始まらない | AC-11 | E2E（Playwright の端末エミュレーション） |
-| V-11 | 【任意】AI の呼び出しを失敗させる | 結果画面が通常どおり表示される | AC-9 | E2E（ネットワークを失敗させる） |
+| V-11 | 【任意】AI の呼び出しを失敗させる（通信の失敗・204） | 結果画面が通常どおり表示され、コメント欄のカード（読み込み中を含む）は残らない。返事を遅らせると、待つ間は読み込み中のカード、届いたらラベル付きのカードが出る（9.1） | AC-9 | E2E（ネットワークを失敗・遅延させる） |
 
 テストの方針は、`03_STRUCTURE.md` の「テスト」の章に書く。

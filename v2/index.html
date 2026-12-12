@@ -2,6 +2,16 @@
 <html lang="ja">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      CSP: AI の出力を表示するページの多層防御。スクリプトは同じオリジンのファイルだけ、インラインのスクリプトは禁止。
+      style-src の 'unsafe-inline' は Mantine が実行時に入れる <style> とこのファイルの <style> のため。
+      開発サーバーでは、Vite が React Refresh のインラインスクリプトをこの meta より前に入れるため、この CSP の対象外になる（npm run dev はこのまま動く）。
+      検証は e2e/csp.spec.ts（全 E2E でも違反が無いことを確かめる。e2e/fixtures.ts）。
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>反応速度ゲーム</title>
     <style>
