@@ -1,0 +1,37 @@
+// Cloudflare Workers（静的アセット付き）の設定。仕様は 02_SPECIFICATION.md 10章、03_STRUCTURE.md 6.1。
+// アカウント ID は書かない（wrangler login したアカウントを使う）。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "reaction-game-v2",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    // vite build の出力。@cloudflare/vite-plugin を使うときは build 結果から自動で決まる
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // 知らないパスは index.html を返す（SPA）
+    "not_found_handling": "single-page-application",
+    // /api/* だけ Worker のコードを先に通す。それ以外は静的アセットが直接返す
+    "run_worker_first": ["/api/*"]
+  },
+  "ai": {
+    "binding": "AI",
+    // Workers AI はローカル開発でも実物を呼ぶ（無料枠・課金に数えられる）。明示しておく
+    "remote": true
+  },
+  "ratelimits": [
+    {
+      "name": "COMMENT_LIMITER",
+      // アカウント内で一意な正の整数（文字列）。この Worker の AI コメント用
+      "namespace_id": "1001",
+      // 仮値: 接続元 IP ごとに 60 秒で 5 回まで。値は未決（01_REQUIREMENTS.md の未決 2）
+      "simple": { "limit": 5, "period": 60 }
+    }
+  ],
+  "vars": {
+    "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it"
+  },
+  "observability": {
+    "enabled": true
+  }
+}
