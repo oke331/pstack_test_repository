@@ -97,7 +97,7 @@ FR-1〜FR-8 は v1 と同じ ID・同じ内容とする（対応関係を保つ�
 | # | 事項 | 候補・進め方 |
 |---|---|---|
 | 1 | Workers AI のモデル名 | **決定**: `@cf/google/gemma-4-26b-a4b-it`。推論を切る `chat_template_kwargs: { enable_thinking: false }` を必ず付ける（付けないと本文が空になる）。4モデルを日本語で比べた結果は `notes/ai-model-selection.md`。モデル名は環境変数 `AI_MODEL` で差し替えられる形にする |
-| 2 | 回数制限の方式と値 | **方式は決定**: Workers の `ratelimits` バインディングで利用者（IP）ごとに制限し、1日の総量は Workers AI の無料枠（1日 10,000 Neurons。gemma-4 で約 5,800 回）で止める。自作のカウンター（KV など）は使わない。具体的な値は未決。有料プランだと無料枠を超えても止まらないので、プランを確かめる |
+| 2 | 回数制限の方式と値 | **決定（2026-12-12 改定）**: 利用者ごとは Workers の `ratelimits` バインディングで IP（IPv6 は /64）ごとに 60 秒 5 回。全体は Durable Object（`AiBudget`）で1日の回数を正確に数え、`AI_DAILY_LIMIT`（既定 2000 回 ≒ 3,400 Neurons）で止める。`ratelimits` は拠点ごとに数えるため全体の上限にならないことがレビューで分かり、KV などの近似カウンターも使わずに Durable Object にした。停止スイッチは `AI_ENABLED` |
 | 3 | Mantine などの版 | 初期化のときに固定する |
 | 4 | CI | 共通の Reusable Workflowを使うか、`ci.yml` に直接書くか |
 | 5 | デプロイの起動 | 手動の `wrangler deploy` か、Git 連携による自動デプロイか |
