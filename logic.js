@@ -16,7 +16,7 @@ const ROUNDS_PER_SET = 5;
  * @returns {GameState} phase は 'idle'、times は空配列、goAt と lastMs は null
  */
 function initialState() {
-  throw new Error('未実装: initialState');
+  return { phase: 'idle', times: [], goAt: null, lastMs: null };
 }
 
 /**
@@ -27,7 +27,26 @@ function initialState() {
  * @returns {GameState}
  */
 function next(state, event) {
-  throw new Error('未実装: next');
+  switch (`${state.phase}:${event.type}`) {
+    case 'idle:START':
+    case 'finished:START':
+      return { ...initialState(), phase: 'waiting' };
+    case 'waiting:GO':
+      return { ...state, phase: 'go', goAt: event.at };
+    case 'waiting:PRESS':
+      return { ...state, phase: 'foul', goAt: null };
+    case 'go:PRESS': {
+      const ms = Math.max(0, Math.round(event.at - state.goAt));
+      const times = [...state.times, ms];
+      const phase = times.length >= ROUNDS_PER_SET ? 'finished' : 'roundResult';
+      return { ...state, phase, times, goAt: null, lastMs: ms };
+    }
+    case 'roundResult:PRESS':
+    case 'foul:PRESS':
+      return { ...state, phase: 'waiting' };
+    default:
+      return state;
+  }
 }
 
 /**
@@ -36,7 +55,8 @@ function next(state, event) {
  * @returns {Summary} average は四捨五入した整数、fastest は最小値
  */
 function summarize(times) {
-  throw new Error('未実装: summarize');
+  const total = times.reduce((sum, ms) => sum + ms, 0);
+  return { average: Math.round(total / times.length), fastest: Math.min(...times) };
 }
 
 if (typeof module !== 'undefined') {
