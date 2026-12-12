@@ -1,0 +1,192 @@
+# 仕様書（v2）
+
+- 対象: 反応速度ゲーム v2（Vite + React 19 + TypeScript + Mantine + Cloudflare Pages）
+- 作成日: 2026-12-12
+- 前提文書: `01_REQUIREMENTS.md`
+- 土台: v1（このリポジトリの直下）の `02_SPECIFICATION.md`、`feat/logic` ブランチの `logic.js`・`tests/logic.test.js`・`statechart/`
+
+## 1. アーキテクチャ
+
+画面（React）と、ゲームの中身（純粋な TypeScript）を分ける。v1 の3層をそのまま引き継ぐ。
+
+| 層 | ファイル | 責務 | v1 からの変化 |
+|---|---|---|---|
+| 状態遷移 | `src/logic.ts` | 現在の状態と、入力に応じた次の状態を決める（純粋関数）。1セットの記録を集計する | `logic.js` に型を付け、`export` に変える。ロジックは変えない |
+| 計測・タイマー | `src/timer.ts` | 待機時間の決定と、合図の時刻取得 | `timer.js` に型を付ける。取り消し関数は何度呼んでも安全のまま |
+| 保存 | `src/storage.ts` | ベスト記録の読み込み・更新・保存。失敗しても例外を投げない | `storage.js` に型を付ける |
+| 画面 | `src/App.tsx`、`src/components/*`、`src/hooks/useGame.ts` | 状態を描画し、入力を状態遷移に流す | 新規（v1 の `app.js`・`index.html`・`style.css` の置き換え） |
+| AI コメント（任意） | `functions/api/comment.ts` | Cloudflare Pages Functions。`POST /api/comment` を受け、Workers AI（`env.AI`）に問い合わせる | 新規 |
+
+- ES モジュール（`import` / `export`）を使う。v1 の `module.exports` の分岐と、グローバルへの配置は廃止する。
+- `logic.ts` は DOM・タイマー・`localStorage` に触らない。`timer.ts` の乱数と `storage.ts` の保存先は、テストで差し替えられるよう引数で受け取る（v1 と同じ）。
+- 関数名・引数・戻り値は v1 の JSDoc の約束を守る（`initialState`、`next`、`summarize`、`randomDelay`、`scheduleGo`、`loadBest`、`updateBest`、`saveBest`）。
+
+## 2. 状態遷移（FR-1〜FR-6, FR-8）
+
+v1 の表と同じ。`statechart/` で検証済みの遷移を変えない。
+
+| 状態 | 画面 | 入力 | 次の状態 |
+|---|---|---|---|
+| `idle` | 説明と「スタート」ボタン | START | `waiting` |
+| `waiting` | 待機色（赤）「待って…」 | GO（タイマー満了） | `go` |
+| `waiting` | 同上 | PRESS | `foul` |
+| `go` | 合図色（緑）「今！」 | PRESS | `roundResult`（5回目なら `finished`） |
+| `roundResult` | 今回のミリ秒と「n / 5」 | PRESS | `waiting` |
+| `foul` | 「フライング！この回はやり直し」 | PRESS | `waiting`（同じ回をやり直す） |
+| `finished` | 5回の記録・平均・最速・ベスト記録 | START | `waiting`（新しいセット） |
+
+- 表にない組み合わせでは、状態をそのまま返す。
+- 状態は `phase` の1つの値で持ち、真偽値フラグを並べない。
+- `next` は新しいオブジェクトを返し、引数を書き換えない。
+
+### 2.1 検証済みのルール
+
+`statechart/Reaction.tla` を TLC で検査し、次の5つが成り立っている。v2 でも、この表と実装がこのルールを破らないことを、テストで確かめる。
+
+| ルール | 内容 |
+|---|---|
+| `CountInRange` | 記録の件数は 0〜5 件 |
+| `FinishedExactlyAtFive` | 結果画面になるのは、ちょうど5件そろったときだけ |
+| `NoTimerOutsideWaiting` | 待機中以外で、待機タイマーが動いていない |
+| `FoulKeepsCount` | フライングしても回数は進まない |
+| `NoDeadlock` | どの画面からも次に進める |
+
+`NoTimerOutsideWaiting` は、「フライングしたら待機タイマーを取り消す」ことを前提に成り立つ。v2 では、タイマーの取り消しを React の `useEffect` のクリーンアップに置く（4.2 参照）。
+
+## 3. データ構造
+
+```ts
+// logic.ts
+export type Phase = 'idle' | 'waiting' | 'go' | 'roundResult' | 'foul' | 'finished';
+
+export interface GameState {
+  readonly phase: Phase;
+  readonly times: readonly number[]; // 今セットの計測値（ms、整数）。最大5件
+  readonly goAt: number | null;      // 合図色を描画したフレームの時刻（performance.now 基準）
+  readonly lastMs: number | null;    // 直前の計測値
+}
+
+export type GameEvent =
+  | { type: 'START' }
+  | { type: 'GO'; at: number }
+  | { type: 'PRESS'; at: number };
+
+export interface Summary {
+  readonly average: number; // 四捨五入した整数
+  readonly fastest: number;
+}
+
+// storage.ts（localStorage キー: 'reaction-game:best'）
+export interface Best {
+  readonly bestAverage: number | null;
+  readonly bestSingle: number | null;
+}
+```
+
+## 4. 計測仕様（FR-3, NFR-1）
+
+v1 と同じ。
+
+1. 待機時間は `MIN_DELAY_MS + random() * (MAX_DELAY_MS - MIN_DELAY_MS)` で決める（1000〜4000ms）。
+2. タイマー満了時に `requestAnimationFrame` を呼び、そのコールバック内で `GO` を送る。コールバック引数の時刻を `goAt` とする。
+3. 入力は `pointerdown` で受ける。押した時刻は `event.timeStamp` を使う。
+4. 反応時間は `Math.max(0, Math.round(event.timeStamp - goAt))`。
+5. `Date.now()` は使わない。
+
+### 4.1 定数
+
+| 名前 | 値 | 置き場所 |
+|---|---|---|
+| `ROUNDS_PER_SET` | 5 | `logic.ts` |
+| `MIN_DELAY_MS` | 1000 | `timer.ts` |
+| `MAX_DELAY_MS` | 4000 | `timer.ts` |
+| `STORAGE_KEY` | `'reaction-game:best'` | `storage.ts` |
+
+### 4.2 React での扱い
+
+- `useGame` フック（`src/hooks/useGame.ts`）が、`useReducer(next, initialState())` を持つ。`dispatch` するのは `GameEvent` だけ。
+- `phase === 'waiting'` の間だけ、`useEffect` で `scheduleGo(at => dispatch({ type: 'GO', at }))` を呼び、クリーンアップで取り消し関数を呼ぶ。依存配列は `[phase]`。これにより、フライング・画面遷移・アンマウントのどの場合でも、古いタイマーが残らない。
+- React の StrictMode（開発時にエフェクトを2回実行する）でも二重に鳴らないよう、`scheduleGo` の取り消しは何度呼んでも安全であること（v1 の約束）に依存する。
+- 描画のたびに `performance.now()` を読まない。時刻は `GO` と `PRESS` のイベントで運ぶ。
+
+## 5. 入力インターフェース
+
+| 入力 | 動作 |
+|---|---|
+| 画面全体への `pointerdown` | `idle`・`finished` なら START、それ以外は PRESS |
+| Space / Enter キー | 同上。`event.repeat` は無視する（NFR-8） |
+| 「スタート」「もう一度」ボタン | START |
+
+- `pointerdown` と `keydown` のハンドラーは、`App.tsx` の最上位の要素に1つずつ置く。
+- ボタンの `pointerdown` が画面全体のハンドラーにも届いて二重に処理されないよう、ボタン側で `stopPropagation` を呼ぶか、ハンドラー側で対象を判定する。
+
+## 6. 画面仕様（Mantine）
+
+| 項目 | 内容 |
+|---|---|
+| ルート | `main.tsx` で `MantineProvider` を置き、`defaultColorScheme="auto"` で OS に追従する（FR-9） |
+| 背景色 | 状態ごとに切り替える。待機=赤系、合図=緑系、フライング=橙系、それ以外=テーマの標準色。Mantine のテーマ色（`red`・`green`・`orange`）を使い、ライト・ダークの両方で文字のコントラストを保つ |
+| 文字 | 大きな `Title` / `Text` で、状態・ミリ秒・「n / 5」を表示する |
+| 結果画面 | `Paper` に5回の記録の一覧、平均、最速、ベスト記録を並べる。「もう一度」ボタンを置く |
+| 幅 | 375px で横スクロールが出ない（NFR-3） |
+| アクセシビリティ | 状態の変化を `aria-live="polite"` の領域で伝える |
+
+## 7. フライングの扱い（FR-4）
+
+- `waiting` 中の PRESS で、`foul` に移る。待機タイマーは `useEffect` のクリーンアップで取り消される。
+- フライングした回は記録に入れず、同じ回をやり直す（回数は進まない）。
+
+## 8. 保存仕様（FR-7, NFR-2）
+
+v1 と同じ。
+
+- `finished` に入ったときに、`updateBest` で平均と最速を保存値と比べ、小さいほうを `saveBest` で保存する。保存の呼び出しは、`phase` が `finished` に変わったときの `useEffect` に置く（`next` の中では呼ばない。純粋関数を保つため）。
+- 読み込み・書き込みは `try/catch` で囲む。失敗したらベスト記録の表示だけを省き、ゲームは続ける。
+- 読み込んだ値が数値でない場合は `null` として扱う。
+
+## 9. AI コメント（FR-10、任意）
+
+ゲーム本体（計測・5回1セット・ベスト記録）の後に足す機能。本体は、この機能がなくても完結して動く。
+
+| 項目 | 内容 |
+|---|---|
+| 構成 | 画面 → Cloudflare Pages Functions（`functions/api/comment.ts`）→ Workers AI バインディング（`env.AI`）。API キーは不要で、画面側のコードに秘密情報を置かない |
+| 呼び出し | `finished` に入ったとき、画面から `POST /api/comment` を1回だけ呼ぶ |
+| リクエスト | `{ "times": number[], "average": number, "fastest": number }`。5回の記録と平均・最速の数値だけを送る。個人情報は送らない（NFR-10） |
+| 検査（Functions 側） | `times` は整数の配列で、長さが 5、各値が 0〜10000。範囲外は 400 を返す。`average`・`fastest` は `times` から再計算し、送られた値は使わない |
+| モデル | Workers AI のオープンウェイトモデル。モデル名は環境変数 `AI_MODEL` で指定し、コードに固定しない。どのモデルにするかは未決（`01_REQUIREMENTS.md` の未決 1。日本語に強い多言語モデルを選び、実際に日本語の出力を試してから決める） |
+| 出力 | 日本語で1〜2文。80文字以内に切り詰める |
+| プロンプト | 「平均 X ms、最速 Y ms。日本語で1〜2文、励ます一言を」程度の固定文。利用者の入力文を含めない |
+| 回数制限 | 付ける（NFR-10）。無料枠を超えると失敗または課金になるため。方式と値は未決（`01_REQUIREMENTS.md` の未決 2）。制限に当たった場合は、画面がコメント欄を出さない |
+| タイムアウト | 3 秒で打ち切る。画面側の `fetch` にも `AbortSignal.timeout` を付ける |
+| 失敗時 | 画面はコメント欄を出さない。エラーは画面に表示しない。ゲームと結果表示は変わらない（AC-9） |
+
+## 10. 配信
+
+| 環境 | 手段 |
+|---|---|
+| ローカル | `npm run dev`（Vite）。Functions と AI バインディングを含めた確認は `wrangler pages dev` で行う。Workers AI をローカルから呼べるかは、初期化のときに実際に確かめる |
+| 本番 | Cloudflare Pages。デプロイ先は SHINODA の Cloudflare アカウント。静的ファイル（`dist`）と Functions（`functions/`）を配信する |
+| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）を宣言する |
+| 変数 | `AI_MODEL` は var。`.dev.vars.example` に項目名だけ書く。秘密情報はない |
+| デプロイの起動 | 手動（`wrangler pages deploy`）か、Git 連携の自動デプロイか。初期化のときに決める（`01_REQUIREMENTS.md` の未決 5） |
+
+## 11. 検証仕様
+
+v1 の V-1〜V-7 を引き継ぎ、v2 で加わるものを足す。
+
+| ID | 手順 | 期待結果 | 対応 | 自動化 |
+|---|---|---|---|---|
+| V-1 | スタートから色変化までの時間を5回計る | すべて 1000〜4000ms | AC-1 | E2E（時計を操作） |
+| V-2 | 色変化後にクリック | 正の整数ミリ秒が表示される | AC-2 | E2E |
+| V-3 | 待機中にクリック | 「フライング」表示、回数が進まない | AC-3 | 単体 + E2E |
+| V-4 | 5回計測 | 平均（四捨五入）と最速が記録と一致 | AC-4 | 単体 |
+| V-5 | セット終了後にリロード | ベスト記録が表示される | AC-5 | E2E |
+| V-6 | 「もう一度」を押す | 回数が 1 / 5 に戻る | AC-6 | E2E |
+| V-7 | `localStorage` を使えない状態で開く | ゲームが最後まで動く | AC-8 | E2E |
+| V-8 | OS をダークにして開く | ダークの配色になる | AC-7 | E2E（`colorScheme` エミュレーション） |
+| V-9 | 画面幅 375px で一通り遊ぶ | 横スクロールが出ない | NFR-3 | E2E |
+| V-10 | フライング直後に待機時間が過ぎるのを待つ | 古いタイマーで合図が出ない（`NoTimerOutsideWaiting`） | 2.1 | 単体（フェイクタイマー）+ E2E |
+| V-11 | 【任意】AI の呼び出しを失敗させる | 結果画面が通常どおり表示される | AC-9 | E2E（ネットワークを失敗させる） |
+
+テストの方針は、`03_STRUCTURE.md` の「テスト」の章に書く。

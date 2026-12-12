@@ -1,0 +1,188 @@
+# ストラクチャ構造（v2）
+
+- 対象: 反応速度ゲーム v2
+- 作成日: 2026-12-12
+- 前提文書: `01_REQUIREMENTS.md` / `02_SPECIFICATION.md`
+
+## 1. ディレクトリ構成
+
+```
+v2/
+├── 01_REQUIREMENTS.md
+├── 02_SPECIFICATION.md
+├── 03_STRUCTURE.md
+├── README.md
+├── .npmrc                         # ignore-scripts=true / audit-level=high / save-exact=true
+├── .gitignore                     # .dev.vars・dist を除外する。lockfile は除外しない
+├── .github/
+│   ├── workflows/ci.yml           # npm ci → typecheck → test → build → audit
+│   └── dependabot.yml             # npm、weekly、ディレクトリ /
+├── package.json
+├── package-lock.json              # コミットする
+├── tsconfig.json                  # strict
+├── vite.config.ts                 # React
+├── vitest.config.ts
+├── playwright.config.ts
+├── wrangler.jsonc                 # Pages の設定（出力先 dist）、AI バインディング、var
+├── .dev.vars.example              # 項目名のみ（AI_MODEL）
+├── index.html                     # Vite のエントリ
+├── statechart/                    # v1 の feat/logic から流用（TLA+ 仕様と chart.mmd）
+├── src/
+│   ├── main.tsx                   # エントリ。MantineProvider
+│   ├── App.tsx                    # 入力の配線と画面の切り替え
+│   ├── logic.ts                   # 状態遷移と集計（v1 logic.js の流用）
+│   ├── timer.ts                   # 待機と計測（v1 timer.js の流用）
+│   ├── storage.ts                 # ベスト記録の保存（v1 storage.js の流用）
+│   ├── hooks/
+│   │   └── useGame.ts             # useReducer + 待機タイマー + 保存
+│   ├── components/
+│   │   ├── Stage.tsx              # 状態ごとの背景と大きな文字
+│   │   ├── ResultPanel.tsx        # 5回の記録・平均・最速・ベスト
+│   │   └── AiComment.tsx          # 【任意】一言コメント
+│   ├── api/
+│   │   └── comment.ts             # 画面側の fetch（タイムアウト付き）
+├── functions/                     # 【任意】Cloudflare Pages Functions
+│   └── api/
+│       └── comment.ts             # POST /api/comment（検査・回数制限・Workers AI）
+├── tests/
+│   ├── logic.test.ts              # v1 tests/logic.test.js の移植
+│   ├── timer.test.ts
+│   ├── storage.test.ts
+│   ├── useGame.test.tsx           # フェイクタイマーで V-10 を確かめる
+│   └── comment.test.ts            # 【任意】検査・回数制限・失敗時の挙動（AI は差し替える）
+└── e2e/
+    └── game.spec.ts               # V-1〜V-9、V-11
+```
+
+## 2. ファイルごとの責務
+
+| ファイル | 責務 | 公開するもの | 対応する仕様 |
+|---|---|---|---|
+| `src/logic.ts` | 状態遷移と集計。DOM・タイマー・`localStorage` に触らない純粋関数だけ | `ROUNDS_PER_SET`、`Phase`、`GameState`、`GameEvent`、`Summary`、`initialState()`、`next(state, event)`、`summarize(times)` | 2章, 3章 |
+| `src/timer.ts` | 待機時間の決定と、合図の時刻取得 | `MIN_DELAY_MS`、`MAX_DELAY_MS`、`randomDelay(random?)`、`scheduleGo(onGo)` | 4章 |
+| `src/storage.ts` | ベスト記録の読み込み・更新・保存。例外を投げない | `STORAGE_KEY`、`Best`、`loadBest(storage?)`、`updateBest(best, summary)`、`saveBest(best, storage?)` | 3章, 8章 |
+| `src/hooks/useGame.ts` | `useReducer(next)`、`waiting` の間のタイマー、`finished` での保存を束ねる | `useGame()`（状態、`press`、`start`、ベスト記録を返す） | 4.2, 7章, 8章 |
+| `src/App.tsx` | `pointerdown`・`keydown` を `useGame` に流し、`Stage` と `ResultPanel` を切り替える | なし | 5章 |
+| `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
+| `functions/api/comment.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し | `onRequestPost` | 9章 |
+
+- 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
+- `components/*` は `logic`・`timer`・`storage` を直接呼ばない。`useGame` の返り値だけを受け取る。
+
+## 3. v1 からの流用計画
+
+v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を土台にする。
+
+| v1 | v2 | 変更点 |
+|---|---|---|
+| `logic.js` | `src/logic.ts` | JSDoc の `@typedef` を `type` / `interface` に置き換える。`module.exports` の分岐を `export` に変える。`next`・`summarize` の本体は変えない。`times` は `readonly number[]` にする |
+| `timer.js` | `src/timer.ts` | `module.exports` を `export` に。引数と戻り値に型を付ける。`requestAnimationFrame` が無いテスト環境では差し替える |
+| `storage.js` | `src/storage.ts` | `module.exports` を `export` に。`Storage` の型を使う |
+| `tests/logic.test.js`（node:test） | `tests/logic.test.ts`（vitest） | `test` / `assert` を `it` / `expect` に置き換える。「凍らせた state を渡して書き換えないことを確かめる」`deepFreeze` の方式は残す |
+| `statechart/` | `statechart/` | そのまま持ち込む。仕様を変えたときだけ、TLA+ を更新して再検査する |
+| `app.js`・`index.html`・`style.css` | `App.tsx`・`components/*`・Mantine のテーマ | 作り直す |
+
+- 持ち込む前に、v1 の `timer.js`・`storage.js` が各担当のブランチ（`feat/timer`・`feat/storage`）でマージされているかを確認する。v1 のマージ後は、`main` から持ち込む。
+- v1 の約束（関数名・引数・戻り値）は変えない。変えるときは、`02_SPECIFICATION.md` と `statechart/` を先に直す。
+
+## 4. 使う依存（最小）
+
+| 依存 | 用途 | 区分 |
+|---|---|---|
+| `react` / `react-dom` | 画面 | 本番 |
+| `@mantine/core` / `@mantine/hooks` | UI 部品とテーマ | 本番 |
+| `vite` / `@vitejs/plugin-react` | ビルド・開発サーバー | 開発 |
+| `typescript` | 型検査 | 開発 |
+| `wrangler` | Pages へのデプロイ（`wrangler pages deploy`）とローカル確認（`wrangler pages dev`） | 開発 |
+| `@cloudflare/workers-types` | Functions と `env.AI` の型 | 開発 |
+| `vitest` / `@testing-library/react` / `jsdom`（または `happy-dom`） | 単体テスト | 開発 |
+| `@playwright/test` | E2E | 開発 |
+
+- バージョンは、初期化の時点で その時点の安定版で揃える。互換性の地雷（Vite の主版と `@vitejs/plugin-react` の主版の組み合わせなど）は、初期化のときに実際に確かめて固定する。
+- `@mantine/dates`・`dayjs` は使わない（日時入力がないため）。
+- 役割の曖昧な依存は足さない。
+
+## 5. 初期化の手順（ユーザーの確認後に行う）
+
+この文書を書いた時点では、`npm create`・`npm install`・`git init` は実行していない。ユーザーの確認後に、次の順で行う。
+
+| # | やること | 完了の目安 |
+|---|---|---|
+| 1 | `npm create vite`（React + TypeScript）で雛形を作る | `npm run dev` で空の画面が出る |
+| 2 | 先に `.npmrc` を置く: `ignore-scripts=true`、`audit-level=high`、`save-exact=true` | `.npmrc` がある状態で依存を入れる |
+| 3 | `.gitignore` に lockfile が入っていないことを確かめる。`package-lock.json` をコミット対象にする | `git status` に lockfile が出る |
+| 4 | 依存を入れる（4章）。ビルドスクリプトが要る依存は、`npm rebuild <pkg> --ignore-scripts=false --foreground-scripts` で個別に許可する | `npm run build` が通る |
+| 5 | v1 から `logic`・`timer`・`storage`・`statechart/`・テストを持ち込み、TypeScript に直す | `npm test` が通る |
+| 6 | `.github/workflows/ci.yml` を置く（6章） | CI が緑 |
+| 7 | `.github/dependabot.yml` を置く（npm、weekly、`/`） | Dependabot が有効 |
+| 8 | 画面（`App.tsx`・`components/*`・`useGame.ts`）を実装する | V-1〜V-9 が通る |
+| 9 | 【任意】Pages Functions と AI コメントを実装する（ゲーム本体の完成後） | V-11 が通る |
+| 10 | SHINODA の Cloudflare アカウントの Cloudflare Pages に公開する（6.1） | 本番の URL で V-1〜V-9 を確かめる |
+
+- `husky` のように `prepare` で動く依存を入れる場合は、`npm rebuild` ではルートの `prepare` が動かないので、`npm run prepare` を実行する。CI のクリーン環境でも同じ工程が要る。
+- Playwright のブラウザは、`npx playwright install` で別に入れる（`postinstall` には頼らない）。
+
+## 6. CI とセキュリティ
+
+| 項目 | 内容 |
+|---|---|
+| 依存の導入 | CI では `npm install` ではなく **`npm ci`** を使う |
+| 検査の順 | `npm ci` → 型検査（`tsc --noEmit`）→ `npm test`（カバレッジ 80% 以上）→ `npm run build` → `npm audit --audit-level=high` |
+| E2E | `npm run test:e2e`。ブラウザは `npx playwright install --with-deps chromium` で入れる |
+| チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
+| Dependabot | `.github/dependabot.yml` に npm、weekly、ディレクトリ `/` |
+| secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
+| AI の回数制限 | `functions/api/comment.ts` で付ける（NFR-10）。方式と値は未決 |
+| Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
+| ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
+
+### 6.1 デプロイ
+
+| 項目 | 内容 |
+|---|---|
+| デプロイ先 | Cloudflare Pages。SHINODA の Cloudflare アカウントを使う。アカウント ID などの具体値は文書に書かない |
+| 準備 | `wrangler login` で SHINODA のアカウントにログインしておく。Pages のプロジェクト名は初期化のときに決める |
+| 構成 | 静的ファイルは `dist`、Functions は `functions/` から配信する。`wrangler.jsonc` に出力先と AI バインディング（名前 `AI`）を書く |
+| デプロイの起動 | 手動（`wrangler pages deploy dist`）か、Git 連携の自動デプロイか。初期化のときに決める。自動にする場合は「`main` へのマージ = 本番」「feature ブランチの push = Preview」に一本化し、マージ後に本番へ反映されたことを確かめる |
+| 反映の確認 | デプロイ後は、本番の URL で V-1〜V-9 を確かめる。動作確認は、本番ではなく Preview で先に行う |
+| AI の注意 | Workers AI は、無料枠を超えると失敗または課金になる。回数制限を入れてから公開する |
+
+## 7. テスト
+
+| 種類 | 対象 | 道具 | 方針 |
+|---|---|---|---|
+| 単体 | `logic`・`timer`・`storage` | vitest | v1 のテストを移植する。`next` が引数を書き換えないことを、凍らせた state で毎回確かめる |
+| フック | `useGame` | vitest + `@testing-library/react` + フェイクタイマー | フライング後に古いタイマーが鳴らないこと（V-10）、`finished` で1回だけ保存すること |
+| Functions | 入力の検査、回数制限、失敗時の挙動 | vitest（`env.AI` は差し替える） | 【任意】範囲外の入力が 400、制限超過・AI の失敗時にエラー本文を漏らさないこと |
+| E2E | V-1〜V-9、V-11 | Playwright | 時計を操作して待機時間を進める。`localStorage` を使えない状態、ダーク配色、375px 幅を試す |
+| 状態遷移の検証 | `statechart/` | TLC（`/pstack:statechart`） | 仕様の遷移を変えたときだけ再検査する |
+
+## 8. 実装の進め方
+
+| 段階 | やること | 完了の目安 |
+|---|---|---|
+| 1 | 5章の 1〜7（土台と CI） | CI が緑、空の画面が出る |
+| 2 | 5章の 5（v1 の持ち込み） | 単体テストが通る |
+| 3 | 画面（`useGame`、`Stage`、`ResultPanel`） | V-1〜V-6 が手元で通る |
+| 4 | E2E と、V-7〜V-10 | `npm run test:e2e` が通る |
+| 5 | 【任意】AI コメント | V-11 が通る |
+| 6 | 公開 | 本番の URL で確かめる |
+
+## 9. 対応表（相互チェック）
+
+| 要件 | 仕様 | 構造 |
+|---|---|---|
+| FR-1, FR-2 | 2章, 4章 | `timer.ts`、`logic.ts`、`useGame.ts` |
+| FR-3 | 4章 | `timer.ts`、`useGame.ts` |
+| FR-4 | 2章, 7章 | `logic.ts`、`useGame.ts` |
+| FR-5, FR-6 | 2章, 3章 | `logic.ts`、`ResultPanel.tsx` |
+| FR-7 | 8章 | `storage.ts`、`useGame.ts` |
+| FR-8 | 2章, 5章 | `logic.ts`、`App.tsx` |
+| FR-9 | 6章 | `main.tsx`、`Stage.tsx` |
+| FR-10 | 9章 | `functions/api/comment.ts`、`AiComment.tsx`、`api/comment.ts` |
+| NFR-1 | 4章 | `timer.ts` |
+| NFR-2 | 8章 | `storage.ts` |
+| NFR-3 | 6章 | `Stage.tsx`、`ResultPanel.tsx` |
+| NFR-4〜6 | 6章, 7章 | `tsconfig.json`、`ci.yml`、`.npmrc`、`tests/*` |
+| NFR-7, NFR-10 | 9章, 10章 | `wrangler.jsonc`、`functions/api/comment.ts`、`.dev.vars.example` |
+| NFR-8 | 5章 | `App.tsx` |

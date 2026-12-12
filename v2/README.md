@@ -1,0 +1,41 @@
+# 反応速度ゲーム v2
+
+画面の色が変わったらすぐ押す、反応速度ゲームです。勉強会（pstack を試す会）で作った v1（このリポジトリの直下）を、普段使う技術 stack で作り直します。
+
+**状態: 文書のみ。コードはまだありません。** 初期化（`npm create`・`git init`・依存の導入）は、確認を取ってから行います。手順は [03_STRUCTURE.md](03_STRUCTURE.md) の5章です。
+
+## v1 との違い
+
+| | v1（勉強会） | v2 |
+|---|---|---|
+| 目的 | pstack を35分で試す | 公開できる品質で作り直す |
+| 言語 | 素の JavaScript | TypeScript（strict） |
+| 画面 | HTML / CSS | React 19 + Mantine |
+| ビルド | なし（`index.html` を直接開く） | Vite |
+| 読み込み | `<script src>` | ES モジュール |
+| テスト | `node --test` | vitest + Playwright |
+| 配信 | ローカル | Cloudflare Pages（SHINODA の Cloudflare アカウント） |
+| 分担 | 4人が1ファイルずつ | 1人 |
+| 追加機能 | なし | ダーク配色、任意で AI の一言コメント（Workers AI） |
+
+引き継ぐもの: 状態遷移（`logic`）、計測方式（`requestAnimationFrame` + `event.timeStamp`）、ベスト記録（`localStorage`）、TLA+ で検証した状態遷移（`statechart/`）。
+
+## 文書
+
+| 文書 | 内容 |
+|---|---|
+| [01_REQUIREMENTS.md](01_REQUIREMENTS.md) | 要件、受け入れ条件、未決事項 |
+| [02_SPECIFICATION.md](02_SPECIFICATION.md) | 状態遷移、データ構造、計測、画面、AI コメント、検証項目 V-1〜V-11 |
+| [03_STRUCTURE.md](03_STRUCTURE.md) | ディレクトリ、ファイルの責務、v1 からの流用計画、初期化の手順、CI |
+
+## 技術 stack
+
+- Vite + React 19 + TypeScript
+- Mantine（`@mantine/core`、`@mantine/hooks`）
+- Cloudflare Pages（静的配信 + Pages Functions）、Workers AI（任意の一言コメント。API キー不要）
+- vitest、Testing Library、Playwright
+- GitHub Actions（`npm ci`、`npm audit --audit-level=high`）、Dependabot
+
+## 未決事項
+
+[01_REQUIREMENTS.md](01_REQUIREMENTS.md) の10章を参照してください。主なものは、Workers AI のモデル名（日本語の出力を試して決める）、回数制限の方式と値、デプロイの起動方法（手動か自動か）です。
