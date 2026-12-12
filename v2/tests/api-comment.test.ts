@@ -16,6 +16,10 @@ describe('fetchComment', () => {
     const [url, init] = fetchFn.mock.calls[0]!
     expect(url).toBe('/api/comment')
     expect(init?.method).toBe('POST')
+    // Worker は application/json 以外を 415 で断る（他サイトからの no-cors 送信を防ぐため）
+    expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
+    // 同一オリジンの相対パスで呼ぶ（Worker は Origin が自分と一致しないと 403）
+    expect(String(url).startsWith('/')).toBe(true)
     expect(JSON.parse(init?.body as string)).toEqual({ times: TIMES, average: 271, fastest: 240 })
     expect(init?.signal).toBeInstanceOf(AbortSignal)
   })

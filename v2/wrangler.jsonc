@@ -24,8 +24,15 @@
       "name": "COMMENT_LIMITER",
       // アカウント内で一意な正の整数（文字列）。この Worker の AI コメント用
       "namespace_id": "1001",
-      // 仮値: 接続元 IP ごとに 60 秒で 5 回まで。値は未決（01_REQUIREMENTS.md の未決 2）
+      // 仮値: 接続元ごとに 60 秒で 5 回まで（IPv4 はアドレス、IPv6 は /64 単位で数える）。値は未決（01_REQUIREMENTS.md の未決 2）
       "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "GLOBAL_LIMITER",
+      // この Worker の AI コメント全体の上限。固定キー "global" で数え、IP を替えても合計は超えられない
+      "namespace_id": "1002",
+      // 仮値: 全体で 60 秒に 30 回まで。課金・無料枠の上限を守るための天井（period は 10 か 60 のみ）
+      "simple": { "limit": 30, "period": 60 }
     }
   ],
   "vars": {

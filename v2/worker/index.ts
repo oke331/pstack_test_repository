@@ -1,6 +1,11 @@
 // 担当: SHINODA（AI コメント）。指示書は tasks/SHINODA.md、仕様は 02_SPECIFICATION.md 9章。
 // POST /api/comment だけをここで処理し、それ以外は静的アセットへ渡す。
 // 失敗の詳細は利用者に返さない（ログにだけ残す）。
+//
+// 課金される AI 呼び出しを守るため、次の順で確かめる（安いもの・回数を数えないものが先）:
+//   メソッド → Origin → Content-Type → 本文の大きさ・読み込み → JSON の検査 → 停止スイッチ
+//   → IP ごとの回数制限 → 全体の回数制限 → AI
+// 停止スイッチを回数制限より前に置くのは、止めている間に枠を消費させないため。
 
 import { ROUNDS_PER_SET, summarize } from '../src/logic'
 
@@ -12,21 +17,40 @@ export const MAX_COMMENT_LENGTH = 80
 export const MAX_BODY_BYTES = 1_024
 
 const COMMENT_PATH = '/api/comment'
+/** 全体の回数制限で使う固定キー（wrangler.jsonc の GLOBAL_LIMITER） */
+export const GLOBAL_LIMIT_KEY = 'global'
+/** IPv6 はこの数の 16 ビット区切り（= /64）までを回数制限のキーにする */
+const IPV6_PREFIX_GROUPS = 4
+const IPV6_GROUPS = 8
 
 const SYSTEM_PROMPT =
   'あなたは反応速度ゲームの結果に、ひとことコメントを返すアシスタントです。日本語で1〜2文、80文字以内で、前向きに励ますコメントだけを返してください。前置き・記号・絵文字・英語は使わないでください。'
 
 /** wrangler.jsonc のバインディング。テストで差し替えやすいよう、使う部分だけを型にしている。 */
+interface RateLimiter {
+  limit(options: { key: string }): Promise<{ success: boolean }>
+}
+
 export interface Env {
-  AI: { run(model: string, input: Record<string, unknown>): Promise<unknown> }
-  COMMENT_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> }
+  AI: { run(model: string, input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown> }
+  /** 接続元ごとの回数制限（IPv4 はアドレス、IPv6 は /64 単位） */
+  COMMENT_LIMITER: RateLimiter
+  /** Worker 全体の回数制限。固定キー GLOBAL_LIMIT_KEY で数える */
+  GLOBAL_LIMITER: RateLimiter
   ASSETS: { fetch(request: Request): Promise<Response> }
   AI_MODEL?: string
   /** 停止スイッチ。"true" のときだけ AI を呼ぶ。それ以外（未設定を含む）は 204 を返して何もしない */
   AI_ENABLED?: string
 }
 
-type ErrorCode = 'bad_request' | 'rate_limited' | 'ai_unavailable' | 'method_not_allowed' | 'not_found'
+type ErrorCode =
+  | 'bad_request'
+  | 'forbidden'
+  | 'unsupported_media_type'
+  | 'rate_limited'
+  | 'ai_unavailable'
+  | 'method_not_allowed'
+  | 'not_found'
 
 function json(body: unknown, status: number, headers: Record<string, string> = {}): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } })
@@ -45,15 +69,104 @@ export function parseTimes(body: unknown): number[] | null {
   return valid ? (times as number[]) : null
 }
 
+/**
+ * 本文を最大 MAX_BODY_BYTES バイトまで読む。超えた時点で読むのをやめて null。
+ * Content-Length は申告にすぎない（無い・数でない・偽り）ので、実際に届いたバイト数で判断する。
+ * 申告が上限を超えているときだけは、読まずに断る（早道）。
+ */
+async function readBodyText(request: Request): Promise<string | null> {
+  const declared = Number(request.headers.get('Content-Length'))
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return null
+  if (request.body === null) return ''
+
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let received = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      received += value.byteLength
+      if (received > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    // 送信元が途中で切ったなど。読めなかった本文は不正として扱う
+    return null
+  }
+
+  const bytes = new Uint8Array(received)
+  chunks.reduce((offset, chunk) => {
+    bytes.set(chunk, offset)
+    return offset + chunk.byteLength
+  }, 0)
+  return new TextDecoder().decode(bytes)
+}
+
 async function readTimes(request: Request): Promise<number[] | null> {
-  const declared = Number(request.headers.get('Content-Length') ?? 0)
-  if (declared > MAX_BODY_BYTES) return null
-  const text = await request.text()
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return null
+  const text = await readBodyText(request)
+  if (text === null) return null
   try {
     return parseTimes(JSON.parse(text))
   } catch {
     return null
+  }
+}
+
+/** ブラウザは POST に必ず Origin を付ける。同一オリジン以外（欠落・null を含む）は断る */
+function isSameOrigin(request: Request): boolean {
+  return request.headers.get('Origin') === new URL(request.url).origin
+}
+
+/**
+ * application/json だけを受け付ける。他サイトの no-cors リクエストは text/plain などしか送れず、
+ * application/json にすると CORS の事前確認が要る。この Worker は事前確認に応じないので、他サイトからは通らない。
+ */
+function isJsonContentType(request: Request): boolean {
+  const mediaType = (request.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
+  return mediaType === 'application/json'
+}
+
+/** IPv6 を 8 個の 16 ビット区切りに展開する。形が崩れていれば null */
+function expandIpv6(address: string): string[] | null {
+  const halves = address.split('::')
+  if (halves.length > 2) return null
+  const toGroups = (part: string | undefined): string[] => (part ? part.split(':') : [])
+  const head = toGroups(halves[0])
+  const tail = toGroups(halves[1])
+  // 末尾が IPv4 表記（::ffff:192.0.2.1 など）なら 2 区切り分として数える
+  const last = tail.at(-1) ?? head.at(-1) ?? ''
+  const ipv4Groups = last.includes('.') ? 1 : 0
+  const written = head.length + tail.length + ipv4Groups
+  if (halves.length === 1 ? written !== IPV6_GROUPS : written >= IPV6_GROUPS) return null
+  const groups = [...head, ...Array<string>(IPV6_GROUPS - written).fill('0'), ...tail]
+  const hexGroups = groups.slice(0, IPV6_PREFIX_GROUPS)
+  return hexGroups.every((g) => /^[0-9a-f]{1,4}$/i.test(g)) ? groups : null
+}
+
+/**
+ * 回数制限のキー。IPv4 はアドレスそのもの、IPv6 は /64 の接頭辞。
+ * IPv6 では 1 契約に /64 以上が割り当てられることが多く、その中でアドレスを替えれば制限をすり抜けられるため。
+ */
+export function rateLimitKey(ip: string): string {
+  if (!ip.includes(':')) return ip
+  const groups = expandIpv6(ip.split('%')[0]!)
+  if (groups === null) return ip
+  const prefix = groups.slice(0, IPV6_PREFIX_GROUPS).map((g) => parseInt(g, 16).toString(16))
+  return `${prefix.join(':')}::/64`
+}
+
+/** 回数制限を確かめる。通せるなら null、断るなら応答を返す */
+async function checkLimit(limiter: RateLimiter, key: string, label: string): Promise<Response | null> {
+  try {
+    const { success } = await limiter.limit({ key })
+    return success ? null : error('rate_limited', 429)
+  } catch (err) {
+    console.error(`comment: ${label} rate limiter failed:`, errorName(err))
+    return error('ai_unavailable', 502)
   }
 }
 
@@ -62,10 +175,14 @@ function userPrompt(times: readonly number[]): string {
   return `5回の記録: ${times.join(', ')} ms。平均 ${average} ms、最速 ${fastest} ms。`
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+/** ms 以内に終わらなければ controller を中断し、待つのもやめる */
+function withTimeout<T>(promise: Promise<T>, ms: number, controller: AbortController): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`AI timed out after ${ms}ms`)), ms)
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error(`AI timed out after ${ms}ms`))
+    }, ms)
   })
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
@@ -84,18 +201,25 @@ export function extractComment(output: unknown): string | null {
 
 async function generateComment(env: Env, times: readonly number[]): Promise<string | null> {
   const model = env.AI_MODEL?.trim() || DEFAULT_MODEL
+  // 打ち切ったときに AI 側の処理も止められるよう signal を渡す
+  const controller = new AbortController()
   const output = await withTimeout(
-    env.AI.run(model, {
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: userPrompt(times) },
-      ],
-      max_tokens: 120,
-      temperature: 0.7,
-      // gemma-4 は推論を切らないと本文が空になる（notes/ai-model-selection.md）
-      chat_template_kwargs: { enable_thinking: false },
-    }),
+    env.AI.run(
+      model,
+      {
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt(times) },
+        ],
+        max_tokens: 120,
+        temperature: 0.7,
+        // gemma-4 は推論を切らないと本文が空になる（notes/ai-model-selection.md）
+        chat_template_kwargs: { enable_thinking: false },
+      },
+      { signal: controller.signal },
+    ),
     AI_TIMEOUT_MS,
+    controller,
   )
   return extractComment(output)
 }
@@ -105,21 +229,21 @@ function errorName(err: unknown): string {
 }
 
 async function handleComment(request: Request, env: Env): Promise<Response> {
-  // 止めているときは本文も読まず、回数制限も数えない。画面側は 204 を「コメントなし」として扱う
-  if (env.AI_ENABLED !== 'true') return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
   if (request.method !== 'POST') return error('method_not_allowed', 405, { Allow: 'POST' })
+  if (!isSameOrigin(request)) return error('forbidden', 403)
+  if (!isJsonContentType(request)) return error('unsupported_media_type', 415)
 
   const times = await readTimes(request)
   if (times === null) return error('bad_request', 400)
 
+  // 止めているときは回数制限を数えず、AI も呼ばない。画面側は 204 を「コメントなし」として扱う
+  if (env.AI_ENABLED !== 'true') return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
+
   const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown'
-  try {
-    const { success } = await env.COMMENT_LIMITER.limit({ key: ip })
-    if (!success) return error('rate_limited', 429)
-  } catch (err) {
-    console.error('comment: rate limiter failed:', errorName(err))
-    return error('ai_unavailable', 502)
-  }
+  const limited =
+    (await checkLimit(env.COMMENT_LIMITER, rateLimitKey(ip), 'per-IP')) ??
+    (await checkLimit(env.GLOBAL_LIMITER, GLOBAL_LIMIT_KEY, 'global'))
+  if (limited !== null) return limited
 
   try {
     const comment = await generateComment(env, times)
