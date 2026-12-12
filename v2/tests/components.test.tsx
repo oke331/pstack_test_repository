@@ -36,10 +36,10 @@ const stateIn = (phase: Phase, times: number[] = [312, 280]): GameState => ({
 
 describe('Stage', () => {
   it.each([
-    ['waiting', '待って…', '3 / 5'],
-    ['go', '今！', '3 / 5'],
+    ['waiting', 'まだ待って…', '3 / 5'],
+    ['go', '今押して！', '3 / 5'],
     ['roundResult', '280 ms', '2 / 5'],
-    ['foul', 'フライング！この回はやり直し', '3 / 5'],
+    ['foul', 'フライング！', '3 / 5'],
   ] as const)('%s shows its message and round', (phase, message, round) => {
     renderUi(<Stage state={stateIn(phase)} best={NO_BEST} onStart={() => {}} />)
     expect(screen.getByRole('heading').textContent).toBe(message)
@@ -47,12 +47,51 @@ describe('Stage', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it('tells the player how to continue after a result or a foul', () => {
-    renderUi(<Stage state={stateIn('roundResult')} best={NO_BEST} onStart={() => {}} />)
-    expect(screen.getByText(/で次へ/)).toBeTruthy()
-    cleanup()
-    renderUi(<Stage state={stateIn('foul')} best={NO_BEST} onStart={() => {}} />)
-    expect(screen.getByText(/でやり直す/)).toBeTruthy()
+  it.each([
+    ['waiting', '緑になったら押してください'],
+    ['roundResult', '画面をタップ（Space / Enter）で次の回へ'],
+    ['foul', '緑になる前に押しました。画面をタップ（Space / Enter）でやり直す'],
+  ] as const)('%s tells the player what to do next', (phase, hint) => {
+    renderUi(<Stage state={stateIn(phase)} best={NO_BEST} onStart={() => {}} />)
+    expect(screen.getByText(hint, { exact: true })).toBeTruthy()
+  })
+
+  it('waiting shows only the headline, the round and the hint (no countdown)', () => {
+    const { container } = renderUi(<Stage state={stateIn('waiting')} best={NO_BEST} onStart={() => {}} />)
+    expect(container.querySelector('.screen')?.textContent).toBe('まだ待って…3 / 5緑になったら押してください')
+  })
+
+  it('go shows only the headline and the round so it reads instantly', () => {
+    const { container } = renderUi(<Stage state={stateIn('go')} best={NO_BEST} onStart={() => {}} />)
+    expect(container.querySelector('.screen')?.textContent).toBe('今押して！3 / 5')
+  })
+
+  it('idle shows the title and a numbered how-to above the start button', () => {
+    renderUi(<Stage state={initialState()} best={NO_BEST} onStart={() => {}} />)
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('反応速度ゲーム')
+    expect(screen.getByRole('heading', { level: 2, name: '遊び方' })).toBeTruthy()
+    const list = screen.getByRole('list')
+    expect(list.tagName).toBe('OL')
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      '「スタート」を押すと、画面が赤くなります',
+      '赤のあいだは押さずに待ちます（押すとフライング）',
+      '緑になったら、すぐに画面をタップします（PC はクリックか Space / Enter）',
+      '5 回の平均と最速を記録します',
+    ])
+    const button = screen.getByRole('button', { name: 'スタート' })
+    expect(list.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it.each(['waiting', 'go', 'roundResult', 'foul', 'finished'] as const)('%s does not show the how-to', (phase) => {
+    renderUi(<Stage state={stateIn(phase)} best={NO_BEST} onStart={() => {}} />)
+    expect(screen.queryByText('遊び方')).toBeNull()
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('keeps the how-to out of the live region so only state changes are announced', () => {
+    renderUi(<Stage state={initialState()} best={NO_BEST} onStart={() => {}} />)
+    expect(screen.getByRole('heading', { level: 1 }).closest('[aria-live="polite"]')).not.toBeNull()
+    expect(screen.getByRole('list').closest('[aria-live]')).toBeNull()
   })
 
   it('idle shows a start button that starts without the press reaching the page', () => {
