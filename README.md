@@ -5,9 +5,9 @@
 公開中: https://reaction-game-v2.sinoda.workers.dev （スマートフォンでも PC でも遊べます）
 
 <p align="center">
-  <img src="docs/images/play.gif" width="320" alt="1 回分の流れ。まだ待って… の赤い画面から、今押して！ の緑の画面に変わり、押すとミリ秒が出る">
+  <img src="docs/images/play.gif" width="320" alt="2 回分の流れ。まだ待って… の赤い画面から、今押して！ の緑の画面に変わり、押すとミリ秒が出る">
   <br>
-  <sub>1 回の流れ: 「まだ待って…」→「今押して！」→ 反応時間（ms）</sub>
+  <sub>2 回分の流れ: 「まだ待って…」→「今押して！」→ 反応時間（ms）</sub>
 </p>
 
 ## 遊び方
