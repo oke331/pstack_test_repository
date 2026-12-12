@@ -113,12 +113,14 @@ v1 と同じ。
 
 | 入力 | 動作 |
 |---|---|
-| 画面全体への `pointerdown` | `idle`・`finished` なら START、それ以外は PRESS |
-| Space / Enter キー | 同上。`event.repeat` は無視する（NFR-8） |
-| 「スタート」「もう一度」ボタン | START |
+| 画面全体への `pointerdown` | `waiting`・`go`・`roundResult`・`foul` なら PRESS。`idle`・`finished` では何もしない |
+| Space / Enter キー | `idle`・`finished` なら START、それ以外は PRESS。`event.repeat` は無視する（NFR-8） |
+| 「スタート」「もう一度」ボタン | START（`click` で受ける） |
 
+- 新しいセットを始める（START）のは、ボタンとキーだけ。`idle`・`finished` の画面は1画面に収まらないことがあり（横向き・文字の拡大）、スクロールを始めた指の `pointerdown` を START と区別できないため、画面へのタップでは始めない。
+- 計測と進行（PRESS）は、反応時間を正しく取るため `pointerdown` の `event.timeStamp` のまま受ける。
 - `pointerdown` と `keydown` のハンドラーは、`App.tsx` の最上位の要素に1つずつ置く。
-- ボタンの `pointerdown` が画面全体のハンドラーにも届いて二重に処理されないよう、ボタン側で `stopPropagation` を呼ぶか、ハンドラー側で対象を判定する。
+- ボタンの `pointerdown` が画面全体のハンドラーにも届かないよう、ボタン側で `stopPropagation` を呼ぶ。
 
 ## 6. 画面仕様（Mantine）
 
@@ -232,7 +234,7 @@ v1 の V-1〜V-7 を引き継ぎ、v2 で加わるものを足す。
 | V-8 | OS をダークにして開く | ダークの配色になる | AC-7 | E2E（`colorScheme` エミュレーション） |
 | V-9 | 画面幅 375px で一通り遊ぶ | 横スクロールが出ない | NFR-3 | E2E |
 | V-10 | フライング直後に待機時間が過ぎるのを待つ | 古いタイマーで合図が出ない（`NoTimerOutsideWaiting`） | 2.1 | 単体（フェイクタイマー）+ E2E |
-| V-12 | スマホのエミュレーション（iPhone・Android、`hasTouch`）で、タップだけで1セット遊ぶ。連打・長押し・2本指タップも試す | 最後まで遊べ、拡大・長押しメニュー・文字選択・2重計測が起きない | AC-11 | E2E（Playwright の端末エミュレーション） |
+| V-12 | スマホのエミュレーション（iPhone・Android、`hasTouch`）で、タップだけで1セット遊ぶ（開始は「スタート」「もう一度」のタップ）。連打・長押し・2本指タップ、横向き（667×375）で `idle` のボタン以外に触れる操作も試す | 最後まで遊べ、拡大・長押しメニュー・文字選択・2重計測が起きない。ボタン以外に触れても新しいセットは始まらない | AC-11 | E2E（Playwright の端末エミュレーション） |
 | V-11 | 【任意】AI の呼び出しを失敗させる | 結果画面が通常どおり表示される | AC-9 | E2E（ネットワークを失敗させる） |
 
 テストの方針は、`03_STRUCTURE.md` の「テスト」の章に書く。

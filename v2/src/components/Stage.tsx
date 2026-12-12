@@ -130,17 +130,17 @@ export function Stage({ state, best, onStart }: StageProps) {
   )
 }
 
-/** 画面全体のタップ（App の onPointerDown）に届かせない。ボタンや読むための領域で使う */
+/** 画面全体のタップ（App の onPointerDown）に届かせない。ボタンで使う */
 const stopPress = (event: PointerEvent) => event.stopPropagation()
 
 /**
  * 遊び方。状態が変わったときの読み上げに混ざらないよう、aria-live の領域の外に置く。
- * 読んだりスクロールしようとして触れただけで始まらないよう、pointerdown を画面全体に届かせない
+ * idle では画面へのタップで始まらない（App）ので、読んだりスクロールしようとして触れても始まらない
  */
 function HowToPlay() {
   const headingId = useId()
   return (
-    <Box component="section" aria-labelledby={headingId} maw={360} w="100%" mx="auto" mb="md" ta="left" onPointerDown={stopPress}>
+    <Box component="section" aria-labelledby={headingId} maw={360} w="100%" mx="auto" mb="md" ta="left">
       <Title id={headingId} order={2} fz="lg" mb={4}>
         遊び方
       </Title>

@@ -88,14 +88,19 @@ export interface PlayedSet {
   readonly times: readonly number[]
 }
 
+/** ボタンを押す。タッチ端末では tap、それ以外は click。新しいセットはボタン（「スタート」「もう一度」）かキーでしか始まらない（仕様 5 章） */
+export async function pressButton(page: Page, name: 'スタート' | 'もう一度', hasTouch: boolean): Promise<void> {
+  const button = page.getByRole('button', { name })
+  if (hasTouch) await button.tap()
+  else await button.click()
+}
+
 /**
  * 実時間で 1 セット遊ぶ（Math.random を固定してから呼ぶこと）。結果画面で終わる。
  * スタートは「スタート」ボタン、以降は画面を押す。
  */
 export async function playSet(page: Page, playArea: Locator, press: () => Promise<void>, hasTouch: boolean): Promise<PlayedSet> {
-  const startButton = page.getByRole('button', { name: 'スタート' })
-  if (hasTouch) await startButton.tap()
-  else await startButton.click()
+  await pressButton(page, 'スタート', hasTouch)
   const times: number[] = []
   for (let round = 1; round <= ROUNDS_PER_SET; round += 1) {
     await expectPhase(playArea, 'waiting')

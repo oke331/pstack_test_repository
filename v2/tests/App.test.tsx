@@ -72,6 +72,15 @@ const keyDown = (target: EventTarget, key: string, at: number, repeat = false) =
 const playArea = () => screen.getByTestId('play-area')
 const phase = () => playArea().dataset.phase
 
+/** 新しいセットを始めるボタン（idle の「スタート」、結果画面の「もう一度」）を押す。指で押したときと同じく pointerdown → click の順に送る */
+const pressStartButton = (at: number) => {
+  const button = screen.getByRole('button', { name: /^(スタート|もう一度)$/ })
+  pointerDown(button, at)
+  act(() => {
+    fireEvent.click(button)
+  })
+}
+
 /** 合図を出し、goAt + ms の時刻で押す。 */
 const playRound = (goAt: number, ms: number) => {
   waitOut()
@@ -79,9 +88,9 @@ const playRound = (goAt: number, ms: number) => {
   pointerDown(playArea(), goAt + ms)
 }
 
-/** idle / finished から画面のタップだけで 1 セットを遊び切る。 */
+/** idle / finished からボタンで始め、以降は画面のタップだけで 1 セットを遊び切る。 */
 const playSet = (times: readonly number[]) => {
-  pointerDown(playArea(), 1)
+  pressStartButton(1)
   times.forEach((ms, i) => {
     const goAt = 10_000 * (i + 1)
     playRound(goAt, ms)
@@ -150,20 +159,39 @@ afterEach(() => {
 })
 
 describe('App: pointer input', () => {
-  it('starts from idle on a primary pointerdown anywhere', () => {
+  // R3: 1 画面に収まらない idle でスクロールを始めた指が START にならないよう、開始はボタンとキーだけ
+  it('a pointerdown on the play area in idle does not start (headline, best record, blank space)', () => {
+    window.localStorage.setItem('reaction-game:best', JSON.stringify({ bestAverage: 300, bestSingle: 250 }))
     renderApp()
     expect(phase()).toBe('idle')
 
     pointerDown(playArea(), 100)
+    pointerDown(screen.getByRole('heading', { level: 1 }), 101)
+    pointerDown(screen.getByText('ベスト平均: 300 ms'), 102)
 
-    expect(phase()).toBe('waiting')
-    expect(spies.start).toHaveBeenCalledTimes(1)
+    expect(phase()).toBe('idle')
+    expect(spies.start).not.toHaveBeenCalled()
     expect(spies.press).not.toHaveBeenCalled()
+  })
+
+  it('a pointerdown on the play area in finished does not start a new set', () => {
+    renderApp()
+    playSet([200, 210, 220, 230, 240])
+    spies.start.mockClear()
+    spies.press.mockClear()
+
+    pointerDown(playArea(), 99_000)
+    pointerDown(screen.getByRole('heading', { name: '結果' }), 99_001)
+
+    expect(phase()).toBe('finished')
+    expect(spies.start).not.toHaveBeenCalled()
+    expect(spies.press).not.toHaveBeenCalled()
+    expect(pending[0]?.signal.aborted).toBe(false)
   })
 
   it('presses with the event timeStamp after the go signal', () => {
     renderApp()
-    pointerDown(playArea(), 1)
+    pressStartButton(1)
     waitOut()
     flushFrames(5_000)
     expect(phase()).toBe('go')
@@ -177,11 +205,12 @@ describe('App: pointer input', () => {
 
   it('ignores a non-primary pointer (a second finger)', () => {
     renderApp()
+    pressStartButton(1)
 
     pointerDown(playArea(), 100, false)
 
-    expect(phase()).toBe('idle')
-    expect(spies.start).not.toHaveBeenCalled()
+    expect(phase()).toBe('waiting')
+    expect(spies.press).not.toHaveBeenCalled()
   })
 
   it('a pointerdown on the how-to list in idle does not start (reading or scrolling it)', () => {
@@ -194,22 +223,31 @@ describe('App: pointer input', () => {
     expect(spies.start).not.toHaveBeenCalled()
   })
 
-  it('a pointerdown outside the how-to list in idle still starts', () => {
+  it('a pointerdown while waiting is a foul, and a pointerdown on the foul screen waits again', () => {
     renderApp()
+    pressStartButton(1)
 
-    pointerDown(screen.getByRole('heading', { level: 1 }), 100)
+    pointerDown(playArea(), 2)
+    expect(phase()).toBe('foul')
+    expect(spies.press).toHaveBeenLastCalledWith(2)
 
+    pointerDown(playArea(), 3)
     expect(phase()).toBe('waiting')
+    expect(spies.press).toHaveBeenLastCalledWith(3)
     expect(spies.start).toHaveBeenCalledTimes(1)
   })
 
-  it('a pointerdown while waiting is a foul', () => {
+  it('a pointerdown on the round result goes to the next round', () => {
     renderApp()
-    pointerDown(playArea(), 1)
+    pressStartButton(1)
+    playRound(5_000, 250)
+    expect(phase()).toBe('roundResult')
 
-    pointerDown(playArea(), 2)
+    pointerDown(playArea(), 6_000)
 
-    expect(phase()).toBe('foul')
+    expect(phase()).toBe('waiting')
+    expect(spies.press).toHaveBeenLastCalledWith(6_000)
+    expect(screen.getByText('2 / 5')).toBeTruthy()
   })
 })
 
@@ -233,6 +271,17 @@ describe('App: keyboard input', () => {
     pointerDown(screen.getByRole('list'), 1)
 
     keyDown(document.body, key, 2)
+
+    expect(phase()).toBe('waiting')
+    expect(spies.start).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([' ', 'Enter'])('%j starts a new set from the result screen', (key) => {
+    renderApp()
+    playSet([200, 210, 220, 230, 240])
+    spies.start.mockClear()
+
+    keyDown(document.body, key, 99_000)
 
     expect(phase()).toBe('waiting')
     expect(spies.start).toHaveBeenCalledTimes(1)
@@ -439,7 +488,7 @@ describe('App: screens', () => {
     playSet([200, 210, 220, 230, 240])
     const first = pending[0]
 
-    pointerDown(playArea(), 99_000)
+    pressStartButton(99_000)
 
     expect(first?.signal.aborted).toBe(true)
     ;[300, 310, 320, 330, 340].forEach((ms, i) => {

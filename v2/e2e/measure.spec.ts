@@ -6,6 +6,7 @@ import {
   fixRandom,
   parseMs,
   playSet,
+  pressButton,
   readLabeledMs,
   ROUNDS_PER_SET,
   roundLabel,
@@ -15,14 +16,17 @@ import {
   test,
 } from './fixtures'
 
+/** 状態が変わらないことを確かめるときの待ち時間 */
+const SETTLE_MS = 300
+
 test.beforeEach(async ({ page }) => {
   await fixRandom(page, 0)
 })
 
-test('V-2 合図の後に押すと正の整数ミリ秒が出る', async ({ page, playArea, press }) => {
+test('V-2 合図の後に押すと正の整数ミリ秒が出る', async ({ page, playArea, press, hasTouch }) => {
   await page.goto('/')
   await expectPhase(playArea, 'idle')
-  await press()
+  await pressButton(page, 'スタート', hasTouch)
   await expectPhase(playArea, 'waiting')
   await expectPhase(playArea, 'go')
   await press()
@@ -84,10 +88,14 @@ test('V-6「もう一度」で 1 / 5 に戻る', async ({ page, playArea, press,
   await expect(page.getByTestId('ai-comment')).toHaveCount(0)
 })
 
-test('結果画面でボタン以外を押しても新しいセットが始まる', async ({ page, playArea, press, hasTouch }) => {
+test('結果画面でボタン以外を押しても新しいセットは始まらず、「もう一度」で始まる', async ({ page, playArea, press, hasTouch }) => {
   await page.goto('/')
   await playSet(page, playArea, press, hasTouch)
   await press()
+  await page.waitForTimeout(SETTLE_MS)
+  await expectPhase(playArea, 'finished')
+  await expect(page.getByRole('heading', { name: '結果' })).toBeVisible()
+  await pressButton(page, 'もう一度', hasTouch)
   await expectPhase(playArea, 'waiting')
   await expect(roundLabel(page, 1)).toBeVisible()
 })
