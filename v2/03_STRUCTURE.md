@@ -130,9 +130,9 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | 検査の順 | `npm ci` → 型検査（`tsc --noEmit`）→ `npm test`（カバレッジ 80% 以上）→ `npm run build` → `npm audit --audit-level=high` |
 | E2E | `npm run test:e2e`。ブラウザは `npx playwright install --with-deps chromium` で入れる |
 | チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
-| Dependabot | `.github/dependabot.yml` に npm、weekly、ディレクトリ `/` |
+| Dependabot | `.github/dependabot.yml` に npm（ディレクトリ `/v2`）と github-actions（ディレクトリ `/`）、weekly。`@cloudflare/vite-plugin` のメジャー更新は除外する（2.x は `wrangler.jsonc` を読まないため） |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
-| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って付ける（NFR-10）。値は未決 |
+| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って付ける（NFR-10）。IP ごとに 60 秒あたり 5 回。var `AI_ENABLED` が `"false"` なら 204 を返す |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
 
@@ -143,9 +143,30 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | デプロイ先 | Cloudflare Workers（静的アセット付き）。SHINODA の Cloudflare アカウントを使う。アカウント ID などの具体値は文書に書かない |
 | 準備 | `wrangler login` で SHINODA のアカウントにログインしておく。Worker 名は初期化のときに決める |
 | 構成 | 1つの Worker で、静的アセット（`dist`）と `worker/index.ts` を配信する。`wrangler.jsonc` に静的アセットの設定、AI バインディング（名前 `AI`）、`ratelimits` バインディングを書く |
-| デプロイの起動 | 手動（`wrangler deploy`）か、Git 連携の自動デプロイか。初期化のときに決める。自動にする場合は「`main` へのマージ = 本番」「feature ブランチの push = Preview」に一本化し、マージ後に本番へ反映されたことを確かめる |
-| 反映の確認 | デプロイ後は、本番の URL で V-1〜V-9 を確かめる。動作確認は、本番ではなく Preview で先に行う |
-| AI の注意 | Workers AI は、無料枠を超えると失敗または課金になる。回数制限を入れてから公開する |
+| デプロイの起動 | **暫定で手動**。SHINODA が `main` のクリーンな checkout から公開する（6.1.1）。恒久策は Cloudflare Workers Builds（6.1.2） |
+| 反映の確認 | 動作確認は、本番ではなく Preview URL で先に行う。本番に出した後は、本番の URL で V-1〜V-9 を確かめる |
+| AI の注意 | Workers AI は、無料枠を超えると失敗または課金になる。回数制限を入れてから公開する。Cloudflare のプラン（無料か有料か）を確かめるまで、本番は `AI_ENABLED=false` で動かす |
+
+#### 6.1.1 暫定の手順（手動）
+
+手動の公開は、恒久策（6.1.2）に移るまでの暫定の運用とする。本番の状態を二重にしないため、公開するのは SHINODA だけにする。
+
+| 順 | やること | 確かめること |
+|---|---|---|
+| 1 | `main` を最新にした、未コミットの変更がない checkout を用意する（`git status` が空） | 手元だけの変更が本番に混ざらない |
+| 2 | `npm ci` → `npm run build` | ビルドが通る |
+| 3 | `npx wrangler versions upload` で新しい版を上げ、Preview URL を得る（この時点では本番に出ない） | Preview URL で V-1〜V-9 が通る |
+| 4 | `npx wrangler versions deploy` で、3 の版を本番に出す | 本番の URL で V-1〜V-9 が通る |
+| 5 | 問題があれば `npx wrangler versions deploy` で前の版に戻す | 本番が前の版に戻る |
+
+#### 6.1.2 Workers Builds への移行
+
+| 順 | やること | 担当 |
+|---|---|---|
+| 1 | Cloudflare のダッシュボードで、Worker を GitHub リポジトリ `oke331/pstack_test_repository` につなぐ。リポジトリの所有者として、Cloudflare の GitHub App の導入を許可する | OKE |
+| 2 | ルートディレクトリを `v2`、ビルドを `npm ci && npm run build`、デプロイを `npx wrangler deploy` にする | SHINODA |
+| 3 | 「`main` へのマージ = 本番」「feature ブランチの push = Preview」に一本化する | SHINODA |
+| 4 | 1回マージして、本番への反映を確かめる。以後、手動の公開（6.1.1）はやめる | SHINODA |
 
 ## 7. テスト
 
@@ -154,7 +175,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | 単体 | `logic`・`timer`・`storage` | vitest | v1 のテストを移植する。`next` が引数を書き換えないことを、凍らせた state で毎回確かめる |
 | フック | `useGame` | vitest + `@testing-library/react` + フェイクタイマー | フライング後に古いタイマーが鳴らないこと（V-10）、`finished` で1回だけ保存すること |
 | Functions | 入力の検査、回数制限、失敗時の挙動 | vitest（`env.AI` は差し替える） | 【任意】範囲外の入力が 400、制限超過・AI の失敗時にエラー本文を漏らさないこと |
-| E2E | V-1〜V-9、V-11 | Playwright | 時計を操作して待機時間を進める。`localStorage` を使えない状態、ダーク配色、375px 幅を試す。Playwright の端末プロジェクトに iPhone と Pixel（`hasTouch`）を足し、V-12 をタップで確かめる |
+| E2E | V-1〜V-9、V-11 | Playwright | Cloudflare の Vite プラグインは `CF_PLUGIN=off` で外して動かし、`/api/comment` はすべてのテストで差し替える（Workers AI を呼ばない）。時計を操作して待機時間を進める。`localStorage` を使えない状態、ダーク配色、375px 幅を試す。Playwright の端末プロジェクトに iPhone と Pixel（`hasTouch`）を足し、V-12 をタップで確かめる |
 | 状態遷移の検証 | `statechart/` | TLC（`/pstack:statechart`） | 仕様の遷移を変えたときだけ再検査する |
 
 ## 8. 実装の進め方

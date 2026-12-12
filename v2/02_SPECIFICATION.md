@@ -174,7 +174,8 @@ v1 と同じ。
 | モデル | Workers AI のオープンウェイトモデル。モデル名は環境変数 `AI_MODEL` で指定し、コードに固定しない。既定は `@cf/google/gemma-4-26b-a4b-it`。`chat_template_kwargs: { enable_thinking: false }` を必ず付ける（`notes/ai-model-selection.md`） |
 | 出力 | 日本語で1〜2文。80文字以内に切り詰める |
 | プロンプト | 「平均 X ms、最速 Y ms。日本語で1〜2文、励ます一言を」程度の固定文。利用者の入力文を含めない |
-| 回数制限 | 付ける（NFR-10）。無料枠を超えると失敗または課金になるため。`ratelimits` バインディングで IP ごとに制限する。値は未決（`01_REQUIREMENTS.md` の未決 2）。制限に当たった場合は、画面がコメント欄を出さない |
+| 回数制限 | 付ける（NFR-10）。無料枠を超えると失敗または課金になるため。`ratelimits` バインディングで IP ごとに **60 秒あたり 5 回**まで。1日の総量は Workers AI の無料枠で止める（`01_REQUIREMENTS.md` の未決 2、決定済み）。制限に当たった場合は、画面がコメント欄を出さない |
+| 停止スイッチ | var `AI_ENABLED`（`"true"` / `"false"`）。`"false"` のとき、Worker は AI を呼ばずに 204 を返し、画面はコメント欄を出さない。Cloudflare のプラン（無料か有料か）を確かめるまで、本番は `"false"` で動かす |
 | タイムアウト | 3 秒で打ち切る。画面側の `fetch` にも `AbortSignal.timeout` を付ける |
 | 失敗時 | 画面はコメント欄を出さない。エラーは画面に表示しない。ゲームと結果表示は変わらない（AC-9） |
 
@@ -185,8 +186,8 @@ v1 と同じ。
 | ローカル | `npm run dev`（Vite）。Worker と AI バインディングを含めた確認は `wrangler dev` で行う。Workers AI をローカルから呼べるかは、初期化のときに実際に確かめる |
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
 | バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）と `ratelimits` バインディングを宣言する |
-| 変数 | `AI_MODEL` は var。`.dev.vars.example` に項目名だけ書く。秘密情報はない |
-| デプロイの起動 | 手動（`wrangler deploy`）か、Git 連携の自動デプロイか。初期化のときに決める（`01_REQUIREMENTS.md` の未決 5） |
+| 変数 | `AI_MODEL` と `AI_ENABLED` は var。`.dev.vars.example` に項目名だけ書く。秘密情報はない |
+| デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1 |
 
 ## 11. 検証仕様
 
