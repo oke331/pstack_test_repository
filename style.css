@@ -1,1 +1,63 @@
-/* 担当: OKE。状態ごとの色は body[data-phase="..."] で切り替える。 */
+:root {
+  --bg: #2b2f36;
+  --fg: #ffffff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+
+body[data-phase="waiting"] { --bg: #b3261e; }
+body[data-phase="go"] { --bg: #1b7f3b; }
+body[data-phase="foul"] { --bg: #b85c00; }
+
+#stage {
+  min-height: 100dvh;
+  padding: 24px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  text-align: center;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#title {
+  margin: 0;
+  font-size: clamp(2rem, 10vw, 4.5rem);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+#detail p {
+  margin: 0.3em 0;
+  font-size: clamp(1.125rem, 5vw, 1.75rem);
+  overflow-wrap: anywhere;
+}
+
+#action {
+  min-width: 12rem;
+  padding: 0.75em 1.5em;
+  font: inherit;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #1a1d22;
+  background: #ffffff;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+#action[hidden] {
+  display: none;
+}
