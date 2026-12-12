@@ -2,7 +2,7 @@
 
 画面の色が変わったらすぐ押す、反応速度ゲームです。勉強会（pstack を試す会）で作った v1（このリポジトリの直下）を、普段使う技術 stack で作り直します。
 
-**状態: 文書のみ。コードはまだありません。** 初期化（`npm create`・`git init`・依存の導入）は、確認を取ってから行います。手順は [03_STRUCTURE.md](03_STRUCTURE.md) の5章です。
+**状態: 実装中。** 雛形・`logic`・`storage`・画面部品・CI は main に入っています。`timer`・`useGame`・`App`・AI コメント・E2E は PR で順に入れます。
 
 ## v1 との違い
 
@@ -41,7 +41,7 @@
 | 文書 | 内容 |
 |---|---|
 | [01_REQUIREMENTS.md](01_REQUIREMENTS.md) | 要件、受け入れ条件、未決事項 |
-| [02_SPECIFICATION.md](02_SPECIFICATION.md) | 状態遷移、データ構造、計測、画面、AI コメント、検証項目 V-1〜V-11 |
+| [02_SPECIFICATION.md](02_SPECIFICATION.md) | 状態遷移、データ構造、計測、画面、AI コメント、検証項目 V-1〜V-12 |
 | [03_STRUCTURE.md](03_STRUCTURE.md) | ディレクトリ、ファイルの責務、v1 からの流用計画、初期化の手順、CI |
 
 ## 技術 stack
