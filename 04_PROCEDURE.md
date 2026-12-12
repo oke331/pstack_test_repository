@@ -16,6 +16,7 @@
    /plugin marketplace add cursor/plugins
    /plugin install pstack@cursor-plugins
    ```
+   - このリポジトリの `.claude/settings.json` にも pstack を登録してあります。上の2行を打ち忘れても、clone したフォルダで `claude` を起動してフォルダを信頼すれば、入れるかどうか聞かれます。
 3. Claude Code を再起動し、`/pstack:` と打って候補が出れば準備完了です。
    - 困ったら `/pstack:poteto-help 使い方を教えて` で聞けます。
 4. リポジトリを手元に持ってきます。
