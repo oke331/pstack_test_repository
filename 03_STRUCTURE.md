@@ -12,6 +12,7 @@ reaction-game/
 ├── 01_REQUIREMENTS.md
 ├── 02_SPECIFICATION.md
 ├── 03_STRUCTURE.md
+├── 04_PROCEDURE.md     # 作業手順
 ├── README.md
 ├── tasks/              # 4人の指示書
 │   ├── SHINODA.md
