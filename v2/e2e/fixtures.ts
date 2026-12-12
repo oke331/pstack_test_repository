@@ -21,11 +21,16 @@ export const STUB_COMMENT = 'いい反応です！その調子。'
 /** 結果画面の余白など、ボタンでない場所（play-area の左上寄り） */
 const BACKGROUND_POINT = { x: 8, y: 8 }
 
+/** CSP 違反をページから受け取る関数の名前（page.exposeFunction） */
+const CSP_REPORT_BINDING = '__reportCspViolation'
+
 interface Fixtures {
   /** 画面のボタンでない場所を押す。タッチ端末では tap、それ以外は click */
   press: () => Promise<void>
   playArea: Locator
   pageErrors: Error[]
+  /** CSP 違反（securitypolicyviolation）。どのテストでも、終わりに空であることを確かめる */
+  cspViolations: string[]
 }
 
 export const test = base.extend<Fixtures>({
@@ -35,6 +40,21 @@ export const test = base.extend<Fixtures>({
       page.on('pageerror', (error) => errors.push(error))
       await use(errors)
       expect(errors.map(String), 'ページ内で例外が起きていない').toEqual([])
+    },
+    { auto: true },
+  ],
+  cspViolations: [
+    async ({ page }, use) => {
+      const violations: string[] = []
+      await page.exposeFunction(CSP_REPORT_BINDING, (violation: string) => violations.push(violation))
+      await page.addInitScript((binding) => {
+        document.addEventListener('securitypolicyviolation', (event) => {
+          const report = (window as unknown as Record<string, (violation: string) => void>)[binding]
+          report?.(`${event.effectiveDirective} ${event.blockedURI}`)
+        })
+      }, CSP_REPORT_BINDING)
+      await use(violations)
+      expect(violations, 'CSP 違反が起きていない').toEqual([])
     },
     { auto: true },
   ],

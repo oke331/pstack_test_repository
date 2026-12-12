@@ -217,6 +217,7 @@ v1 と同じ。
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
 | バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`migrations` の `new_sqlite_classes`）を宣言する |
 | 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT` は var。`.dev.vars.example` に項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
+| CSP | `index.html` の `<meta http-equiv="Content-Security-Policy">` で付ける（AI の出力を表示するページの多層防御）。`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`。`style-src` の `'unsafe-inline'` は Mantine が実行時に入れる `<style>` のため。開発サーバーの React Refresh のインラインスクリプトは Vite がこの meta より前に入れるので、`npm run dev` もこのまま動く。E2E が本番ビルドで違反の無いことを確かめる |
 | デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1 |
 
 ## 11. 検証仕様
