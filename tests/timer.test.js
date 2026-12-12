@@ -122,3 +122,115 @@ test('scheduleGo: cancel after delay but before rAF prevents onGo', (t) => {
   raf.flush(99);
   assert.equal(calls, 0);
 });
+test('randomDelay: defaults to Math.random and stays in [MIN, MAX]', (t) => {
+  const values = [0, 0.25, 0.999999];
+  let i = 0;
+  t.mock.method(Math, 'random', () => values[i++]);
+  for (const _ of values) {
+    const delay = randomDelay();
+    assert.ok(delay >= MIN_DELAY_MS && delay <= MAX_DELAY_MS, `delay=${delay}`);
+  }
+  assert.equal(Math.random.mock.callCount(), values.length);
+});
+
+function installManualTimers(t) {
+  const original = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+  };
+  const log = { timeouts: [], clearedTimeouts: [], frames: [], cancelledFrames: [] };
+  globalThis.setTimeout = (callback, ms) => {
+    const id = log.timeouts.length + 1;
+    log.timeouts.push({ id, callback, ms });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => log.clearedTimeouts.push(id);
+  globalThis.requestAnimationFrame = (callback) => {
+    const id = log.frames.length + 1;
+    log.frames.push({ id, callback });
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => log.cancelledFrames.push(id);
+  t.after(() => Object.assign(globalThis, original));
+  return log;
+}
+
+test('scheduleGo: waits randomDelay() before requesting a frame', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const raf = installAnimationFrameMock();
+  t.after(() => {
+    raf.restore();
+    t.mock.timers.reset();
+  });
+
+  scheduleGo(() => {});
+
+  t.mock.timers.tick(2499);
+  assert.equal(raf.pendingCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(raf.pendingCount(), 1);
+});
+
+test('scheduleGo: cancel before delay clears the timeout', (t) => {
+  t.mock.method(Math, 'random', () => 0);
+  const log = installManualTimers(t);
+
+  const cancel = scheduleGo(() => assert.fail('onGo must not run'));
+  assert.equal(log.timeouts.length, 1);
+  assert.equal(log.timeouts[0].ms, MIN_DELAY_MS);
+
+  cancel();
+  assert.deepEqual(log.clearedTimeouts, [log.timeouts[0].id]);
+  assert.deepEqual(log.cancelledFrames, []);
+});
+
+test('scheduleGo: cancel while a frame is pending cancels that frame', (t) => {
+  const log = installManualTimers(t);
+
+  const cancel = scheduleGo(() => assert.fail('onGo must not run'));
+  log.timeouts[0].callback();
+  assert.equal(log.frames.length, 1);
+
+  cancel();
+  assert.deepEqual(log.cancelledFrames, [log.frames[0].id]);
+  assert.deepEqual(log.clearedTimeouts, []);
+  log.frames[0].callback(1);
+});
+
+test('scheduleGo: cancel after onGo and repeated cancels are no-ops', (t) => {
+  const log = installManualTimers(t);
+  const calls = [];
+
+  const cancel = scheduleGo((at) => calls.push(at));
+  log.timeouts[0].callback();
+  log.frames[0].callback(42.5);
+
+  assert.doesNotThrow(() => {
+    cancel();
+    cancel();
+    cancel();
+  });
+  assert.deepEqual(calls, [42.5]);
+  assert.deepEqual(log.clearedTimeouts, []);
+  assert.deepEqual(log.cancelledFrames, []);
+  assert.equal(log.frames.length, 1);
+});
+
+test('scheduleGo: cancel called from inside onGo is safe', (t) => {
+  const log = installManualTimers(t);
+  let cancel;
+  let calls = 0;
+
+  cancel = scheduleGo(() => {
+    calls += 1;
+    cancel();
+  });
+  log.timeouts[0].callback();
+  log.frames[0].callback(7);
+
+  assert.equal(calls, 1);
+  assert.deepEqual(log.cancelledFrames, []);
+});
