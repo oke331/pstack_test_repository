@@ -113,12 +113,13 @@ v1 と同じ。
 
 | 入力 | 動作 |
 |---|---|
-| 画面全体への `pointerdown` | `waiting`・`go`・`roundResult`・`foul` なら PRESS。`idle`・`finished` では何もしない |
-| Space / Enter キー | `idle`・`finished` なら START、それ以外は PRESS。`event.repeat` は無視する（NFR-8） |
-| 「スタート」「もう一度」ボタン | START（`click` で受ける） |
+| 画面全体への `pointerdown` | `waiting`・`go`・`roundResult`・`foul` なら PRESS。`idle`・`finished` では何もしない。左ボタン（`event.button === 0`。タッチ・ペンの主接触も 0）の主ポインター（`event.isPrimary`）だけを受け、右・中クリックは無視する |
+| Space / Enter キー | `idle`・`finished` なら START、それ以外は PRESS。`event.repeat` は無視する（NFR-8）。Ctrl / Alt / Meta を押しながらのキーは無視し、ブラウザ・OS のショートカットに任せる（`preventDefault` もしない）。Shift は受け付ける |
+| 「スタート」「もう一度」ボタン | START（`click` で受ける。ブラウザは左ボタン以外で `click` を出さない） |
 
 - 新しいセットを始める（START）のは、ボタンとキーだけ。`idle`・`finished` の画面は1画面に収まらないことがあり（横向き・文字の拡大）、スクロールを始めた指の `pointerdown` を START と区別できないため、画面へのタップでは始めない。
 - 計測と進行（PRESS）は、反応時間を正しく取るため `pointerdown` の `event.timeStamp` のまま受ける。
+- 結果画面の入力無視: `finished` に入ってから `RESULT_INPUT_GUARD_MS`（500ms、`src/input.ts`）のあいだは、キーと「もう一度」の START を無視する。最終回の連打（キーの押し直しや、出たばかりの「もう一度」に重なったタップ）で、結果画面がすぐ消えないようにするため。時間は、セットを終えた PRESS と START の `event.timeStamp` の差で測る。`idle` の START には設けない。
 - `pointerdown` と `keydown` のハンドラーは、`App.tsx` の最上位の要素に1つずつ置く。
 - ボタンの `pointerdown` が画面全体のハンドラーにも届かないよう、ボタン側で `stopPropagation` を呼ぶ。
 

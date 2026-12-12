@@ -1,11 +1,13 @@
 // 入力（pointerdown・keydown）を useGame に流し、Stage と ResultPanel を切り替える。仕様は 02_SPECIFICATION.md 5章・6章・9章。
 // 時刻は event.timeStamp（performance.now と同じ時間軸）を使い、Date.now() は使わない。
+// 受け付ける入力の条件（左ボタンだけ・修飾キーなし・結果画面の入力無視）は input.ts。
 
-import { useCallback, useEffect, type PointerEvent } from 'react'
+import { useCallback, useEffect, useRef, type PointerEvent } from 'react'
 import { ResultPanel } from './components/ResultPanel'
 import { Stage } from './components/Stage'
 import { useAiComment } from './hooks/useAiComment'
 import { useGame } from './hooks/useGame'
+import { hasShortcutModifier, isPrimaryPress, isWithinResultGuard } from './input'
 import type { Phase } from './logic'
 
 /** この状態での入力（キー・ボタン）は START、それ以外は PRESS（5章）。画面へのタップはこの状態では受けない */
@@ -36,22 +38,43 @@ export function App() {
   const { state, summary, best, start, press } = useGame()
   const { comment, reset } = useAiComment(state.phase, state.times)
 
+  // 最後に送った PRESS の時刻。finished のあいだは、セットを終えた PRESS（finished に入った時刻）になる
+  const lastPressAtRef = useRef(Number.NEGATIVE_INFINITY)
+
+  const pressAt = useCallback(
+    (at: number) => {
+      lastPressAtRef.current = at
+      press(at)
+    },
+    [press],
+  )
+
   const startSet = useCallback(() => {
     reset()
     start()
   }, [reset, start])
 
+  /** 結果画面からの START。出たばかりの結果画面は、最終回の連打で消さない */
+  const restart = useCallback(
+    (at: number) => {
+      if (isWithinResultGuard(at, lastPressAtRef.current)) return
+      startSet()
+    },
+    [startSet],
+  )
+
   const handleInput = useCallback(
     (at: number) => {
-      if (START_PHASES.has(state.phase)) startSet()
-      else press(at)
+      if (state.phase === 'finished') restart(at)
+      else if (state.phase === 'idle') startSet()
+      else pressAt(at)
     },
-    [state.phase, startSet, press],
+    [state.phase, restart, startSet, pressAt],
   )
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!INPUT_KEYS.has(event.key) || isInteractive(event.target)) return
+      if (!INPUT_KEYS.has(event.key) || hasShortcutModifier(event) || isInteractive(event.target)) return
       // 押しっぱなしの Space でもページが動かないよう、repeat の判定より先に止める
       if (event.key === SPACE) event.preventDefault()
       if (event.repeat) return
@@ -64,8 +87,8 @@ export function App() {
   // 画面へのタップは PRESS だけ。idle・finished では受けず、新しいセットはボタン（click）とキーで始める。
   // 1 画面に収まらないときに、スクロールを始めた指で START しないため（スクロールかどうかは pointerdown の時点では分からない）
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!event.isPrimary || START_PHASES.has(state.phase)) return
-    press(event.timeStamp)
+    if (!isPrimaryPress(event) || START_PHASES.has(state.phase)) return
+    pressAt(event.timeStamp)
   }
 
   return (
@@ -73,7 +96,7 @@ export function App() {
       {summary === null ? (
         <Stage state={state} best={best} onStart={startSet} />
       ) : (
-        <ResultPanel times={state.times} summary={summary} best={best} comment={comment} onRestart={startSet} />
+        <ResultPanel times={state.times} summary={summary} best={best} comment={comment} onRestart={restart} />
       )}
     </div>
   )
