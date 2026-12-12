@@ -53,3 +53,7 @@ reaction-game/
     ├── HORIUCHI.md
     └── OKE.md
 ```
+
+## 次の版（v2）
+
+React + Mantine + Cloudflare で作り直す計画は [v2/README.md](v2/README.md) にあります。進み具合は Issue #6 と #5 で追います。
