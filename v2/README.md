@@ -52,6 +52,16 @@
 - vitest、Testing Library、Playwright
 - GitHub Actions（`npm ci`、`npm audit --audit-level=high`）、Dependabot
 
+## 公開と運用
+
+| 項目 | 内容 |
+|---|---|
+| 公開の手順 | 当面は暫定で手動です。SHINODA が `main` のクリーンな checkout から `npx wrangler versions upload` で Preview URL を作って確かめ、`npx wrangler versions deploy` で本番に出します。詳しくは [03_STRUCTURE.md](03_STRUCTURE.md) の 6.1 |
+| 今後 | Cloudflare Workers Builds（GitHub 連携）に移ります。リポジトリ所有者の OKE の許可が要ります |
+| AI の停止 | var `AI_ENABLED` を `"false"` にすると、Worker は 204 を返し、画面は何も出しません。Cloudflare のプランを確かめるまで、本番は `"false"` で動かします |
+| 回数制限 | IP ごとに 60 秒あたり 5 回（`ratelimits` バインディング）。1日の総量は Workers AI の無料枠で止まります |
+| 確かめる場所 | Cloudflare のダッシュボードの Worker の画面（版の一覧・デプロイ履歴・ログ）、または `npx wrangler deployments list` |
+
 ## 未決事項
 
-[01_REQUIREMENTS.md](01_REQUIREMENTS.md) の10章を参照してください。主なものは、Workers AI のモデル名（日本語の出力を試して決める）、回数制限の方式と値、デプロイの起動方法（手動か自動か）です。
+[01_REQUIREMENTS.md](01_REQUIREMENTS.md) の10章を参照してください。Workers AI のモデル名、回数制限の値、デプロイの起動方法は決定済みです。残りの項目の状態は、同じ表で確かめてください。

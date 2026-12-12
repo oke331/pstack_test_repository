@@ -47,19 +47,19 @@ reaction-game/
 - `scheduleGo(onGo)` は取り消し関数を返す。フライング時は `app.js` がこれを呼んで待機タイマーを止める。
 - `app.js` だけがほかのファイルを呼ぶ。`logic.js`・`timer.js`・`storage.js` は互いを呼ばない。
 
-## 3. 実装の進め方（20分の目安）
+## 3. 実装の進め方（35分の目安）
 
-4人が別々のブランチで並列に実装し、最後に OKE が統合する。触るファイルが重ならないため、コンフリクトは起きない。
+4人が別々のブランチで並列に実装し、最後に OKE が統合する。触るファイルが重ならないため、コンフリクトは起きない。時間配分は `README.md` の「35分の時間配分」に揃える。
 
 | 時間 | SHINODA | NOBU | HORIUCHI | OKE |
 |---|---|---|---|---|
-| 開始前 | — | — | — | このフォルダを main に最初のコミットとして入れ、3人を Collaborator に招待する |
-| 0〜13分 | `feat/logic` で `tests/logic.test.js` を先に書き、`logic.js` を実装する | `feat/timer` で `tests/timer.test.js` を書き、`timer.js` を実装する | `feat/storage` で `tests/storage.test.js` を先に書き、`storage.js` を実装する | `feat/ui` で `index.html`・`style.css`・`app.js` を実装する |
-| 13〜15分 | `node --test` を通し、PR を出す | 同左 | 同左 | 自分の PR を出す |
-| 15〜20分 | 統合の確認に加わる | 同左 | 同左 | 4つの PR を main にマージし、`index.html` を開いて V-1〜V-7 を全員で確かめる |
+| 0〜5分 | 準備（pstack の導入・clone・`feat/logic` の作成） | 準備（`feat/timer` の作成） | 準備（`feat/storage` の作成） | 準備（`feat/ui` の作成） |
+| 5〜25分 | `tests/logic.test.js` を先に書き、`logic.js` を実装する。`node --test` を通し、PR を出す | `tests/timer.test.js` を書き、`timer.js` を実装する。`node --test` を通し、PR を出す | `tests/storage.test.js` を先に書き、`storage.js` を実装する。`node --test` を通し、PR を出す | `index.html`・`style.css`・`app.js` を実装し、PR を出す |
+| 25〜32分 | 統合の確認に加わる | 同左 | 同左 | 4つの PR を main にマージし、`index.html` を開いて V-1〜V-7 を全員で確かめる |
+| 32〜35分 | 1人1分で振り返る | 同左 | 同左 | 同左 |
 
 - PR のマージ順は問わない。
-- `app.js` は、ほかの3ファイルがマージされるまで画面で動かせない（未実装の関数はエラーを投げる）。画面の確認は 15〜20分 にまとめて行う。
+- `app.js` は、ほかの3ファイルがマージされるまで画面で動かせない（未実装の関数はエラーを投げる）。画面の確認は 25〜32分 にまとめて行う。
 - 時間が足りないときは、キー操作（Space / Enter）→ ベスト記録の表示の順に削る。状態遷移・計測・フライング・5回1セットは必須とする。
 
 ## 4. 対応表（相互チェック）
