@@ -22,6 +22,7 @@ function makeEnv(overrides: Partial<Env> = {}) {
     COMMENT_LIMITER: { limit },
     ASSETS: { fetch: assetsFetch },
     AI_MODEL: '@cf/test/model',
+    AI_ENABLED: 'true',
     ...overrides,
   }
   return { env, run, limit, assetsFetch }
@@ -220,6 +221,30 @@ describe('POST /api/comment: AI の失敗（502、詳細は返さない）', () 
     await vi.advanceTimersByTimeAsync(AI_TIMEOUT_MS)
     const response = await pending
     expect(response.status).toBe(502)
+  })
+})
+
+describe('POST /api/comment: 停止スイッチ（AI_ENABLED）', () => {
+  it.each([['false'], [''], ['TRUE'], ['1'], [undefined]])(
+    'AI_ENABLED が %j なら 204 を返し、本文を読まず AI も回数制限も呼ばない',
+    async (value) => {
+      const { env, run, limit } = makeEnv({ AI_ENABLED: value })
+      const request = post({ times: TIMES })
+      const response = await worker.fetch(request, env)
+      expect(response.status).toBe(204)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      expect(await response.text()).toBe('')
+      expect(request.bodyUsed).toBe(false)
+      expect(run).not.toHaveBeenCalled()
+      expect(limit).not.toHaveBeenCalled()
+    },
+  )
+
+  it('止めていても /api/comment 以外の振り分けは変わらない', async () => {
+    const { env, assetsFetch } = makeEnv({ AI_ENABLED: 'false' })
+    const res = await call(new Request('https://example.test/'), env)
+    expect(res.text).toBe('asset')
+    expect(assetsFetch).toHaveBeenCalledOnce()
   })
 })
 

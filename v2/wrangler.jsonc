@@ -29,7 +29,9 @@
     }
   ],
   "vars": {
-    "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it"
+    "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it",
+    // 停止スイッチ。"true" 以外にすると /api/comment は AI を呼ばず 204 を返し、画面にはコメントが出ない
+    "AI_ENABLED": "true"
   },
   "observability": {
     "enabled": true

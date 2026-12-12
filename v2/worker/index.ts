@@ -22,6 +22,8 @@ export interface Env {
   COMMENT_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> }
   ASSETS: { fetch(request: Request): Promise<Response> }
   AI_MODEL?: string
+  /** 停止スイッチ。"true" のときだけ AI を呼ぶ。それ以外（未設定を含む）は 204 を返して何もしない */
+  AI_ENABLED?: string
 }
 
 type ErrorCode = 'bad_request' | 'rate_limited' | 'ai_unavailable' | 'method_not_allowed' | 'not_found'
@@ -103,6 +105,8 @@ function errorName(err: unknown): string {
 }
 
 async function handleComment(request: Request, env: Env): Promise<Response> {
+  // 止めているときは本文も読まず、回数制限も数えない。画面側は 204 を「コメントなし」として扱う
+  if (env.AI_ENABLED !== 'true') return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
   if (request.method !== 'POST') return error('method_not_allowed', 405, { Allow: 'POST' })
 
   const times = await readTimes(request)
