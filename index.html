@@ -7,8 +7,13 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-phase="idle">
-  <!-- 担当: OKE。画面全体が入力領域になる -->
-  <main id="stage"></main>
+  <main id="stage">
+    <div aria-live="polite">
+      <h1 id="title"></h1>
+      <div id="detail"></div>
+    </div>
+    <button id="action" type="button"></button>
+  </main>
 
   <!-- 読み込み順は変えない。ES モジュールにしない（file:// で開けなくなるため） -->
   <script src="logic.js"></script>
