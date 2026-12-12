@@ -20,7 +20,7 @@
 
 ## 完了条件
 
-1. `node --test tests/` が通る
+1. `node --test` が通る
 2. interrogate で見つかった問題を直すか、直さない理由を PR に書く
 3. `feat/storage` を push して PR を出す
 
