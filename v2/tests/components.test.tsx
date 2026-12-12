@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ResultPanel } from '../src/components/ResultPanel'
 import { Stage } from '../src/components/Stage'
 import { initialState, type GameState, type Phase } from '../src/logic'
+import type { AiCommentState } from '../src/hooks/useAiComment'
 import type { Best } from '../src/storage'
 
 beforeAll(() => {
@@ -26,6 +27,11 @@ afterEach(cleanup)
 const renderUi = (ui: ReactNode) => render(<MantineProvider>{ui}</MantineProvider>)
 
 const NO_BEST: Best = { bestAverage: null, bestSingle: null }
+const NO_COMMENT: AiCommentState = { status: 'none' }
+const readyComment = (text: string): AiCommentState => ({ status: 'ready', text })
+
+/** a が b より文書の前にある */
+const isBefore = (a: Node, b: Node): boolean => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 
 const stateIn = (phase: Phase, times: number[] = [312, 280]): GameState => ({
   ...initialState(),
@@ -168,7 +174,7 @@ describe('ResultPanel', () => {
   const summary = { average: 307, fastest: 280 }
 
   it('lists every time, the summary and the best record', () => {
-    renderUi(<ResultPanel times={times} summary={summary} best={{ bestAverage: 300, bestSingle: 250 }} comment={null} onRestart={() => {}} />)
+    renderUi(<ResultPanel times={times} summary={summary} best={{ bestAverage: 300, bestSingle: 250 }} comment={NO_COMMENT} onRestart={() => {}} />)
     expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(times.map((ms) => `${ms} ms`))
     expect(screen.getByText('平均: 307 ms')).toBeTruthy()
     expect(screen.getByText('最速: 280 ms')).toBeTruthy()
@@ -177,25 +183,45 @@ describe('ResultPanel', () => {
   })
 
   it('omits best rows that have no record', () => {
-    renderUi(<ResultPanel times={times} summary={summary} best={{ bestAverage: null, bestSingle: null }} comment={null} onRestart={() => {}} />)
+    renderUi(<ResultPanel times={times} summary={summary} best={{ bestAverage: null, bestSingle: null }} comment={NO_COMMENT} onRestart={() => {}} />)
     expect(screen.queryByText(/ベスト/)).toBeNull()
   })
 
   it('shows the AI comment when there is one', () => {
-    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment="いい反応！" onRestart={() => {}} />)
+    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={readyComment('いい反応！')} onRestart={() => {}} />)
     expect(screen.getByTestId('ai-comment').textContent).toBe('いい反応！')
   })
 
-  it('has no comment text but keeps one empty live region when the comment is null', () => {
-    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={null} onRestart={() => {}} />)
+  it('shows the AI comment card right after 平均・最速, above the list of times and the best rows', () => {
+    renderUi(<ResultPanel times={times} summary={summary} best={{ bestAverage: 300, bestSingle: 250 }} comment={readyComment('いい反応！')} onRestart={() => {}} />)
+    const card = screen.getByTestId('ai-comment-card')
+    const heading = screen.getByRole('heading', { name: '結果' })
+    expect(isBefore(heading, screen.getByText('平均: 307 ms'))).toBe(true)
+    expect(isBefore(screen.getByText('最速: 280 ms'), card)).toBe(true)
+    expect(isBefore(card, screen.getByRole('list'))).toBe(true)
+    expect(isBefore(card, screen.getByText('ベスト平均: 300 ms'))).toBe(true)
+    expect(isBefore(card, screen.getByRole('button', { name: 'もう一度' }))).toBe(true)
+  })
+
+  it('shows the loading card in the same place while the comment is on its way', () => {
+    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={{ status: 'loading' }} onRestart={() => {}} />)
+    const loading = screen.getByTestId('ai-comment-loading')
+    expect(isBefore(screen.getByText('最速: 280 ms'), loading)).toBe(true)
+    expect(isBefore(loading, screen.getByRole('list'))).toBe(true)
     expect(screen.queryByTestId('ai-comment')).toBeNull()
+  })
+
+  it('has no comment card but keeps one empty live region when there is no comment', () => {
+    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={NO_COMMENT} onRestart={() => {}} />)
+    expect(screen.queryByTestId('ai-comment')).toBeNull()
+    expect(screen.queryByTestId('ai-comment-card')).toBeNull()
     const regions = document.querySelectorAll('[aria-live]')
     expect(regions).toHaveLength(1)
     expect(regions[0]?.textContent).toBe('')
   })
 
   it('does not nest the comment live region inside another live region', () => {
-    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment="いい反応！" onRestart={() => {}} />)
+    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={readyComment('いい反応！')} onRestart={() => {}} />)
     const region = screen.getByTestId('ai-comment').closest('[aria-live]')
     expect(region).not.toBeNull()
     expect(region?.parentElement?.closest('[aria-live]')).toBeNull()
@@ -205,7 +231,7 @@ describe('ResultPanel', () => {
     const onRestart = vi.fn()
     const pagePress = vi.fn()
     document.addEventListener('pointerdown', pagePress)
-    renderUi(<ResultPanel times={times} summary={summary} best={{ bestAverage: null, bestSingle: null }} comment={null} onRestart={onRestart} />)
+    renderUi(<ResultPanel times={times} summary={summary} best={{ bestAverage: null, bestSingle: null }} comment={NO_COMMENT} onRestart={onRestart} />)
     const button = screen.getByRole('button', { name: 'もう一度' })
     fireEvent.pointerDown(button)
     const click = new MouseEvent('click', { bubbles: true, cancelable: true })
