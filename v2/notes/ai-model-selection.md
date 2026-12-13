@@ -2,6 +2,8 @@
 
 `01_REQUIREMENTS.md` 10章の未決 1（Workers AI のモデル名）を決めるための比較メモです。調べて試した日は 2026-12-12 です。
 
+> 2026-12-13 追記: このメモの Neurons・応答時間は、1〜2 文の励ましを頼んでいたときの値です。コメントを「良い点・課題・次の一手」の 3 行に変えてからの実測（1 回平均約 6 Neurons、p95 2.7 秒）とプロンプトは `02_SPECIFICATION.md` 9.2 にあります。
+
 ## 結論
 
 `@cf/google/gemma-4-26b-a4b-it` をおすすめします。推論（考える処理）を切る指定 `chat_template_kwargs: { enable_thinking: false }` を必ず付けます。

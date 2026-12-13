@@ -3,15 +3,18 @@
 
 /**
  * 1 日（UTC）に AI を呼んでよい回数（全体）の既定値。
- * gemma-4 の 1 回は約 1.7 Neurons なので、2000 回で約 3,400 Neurons。Workers AI の無料枠（1 日 10,000 Neurons、
- * UTC 0 時に戻る）に十分収まり、有料プランにしても請求が出ない。
+ * 3 行のコメント（仕様 9.2）にしてから、gemma-4 の 1 回は実測で平均約 6 Neurons（最大 7.1）。
+ * 入力が長さの上限（prompt.ts の MAX_INPUT_CHARS、約 600 トークン）で、出力が上限（AI_MAX_TOKENS = 160）まで伸びても
+ * 1 回約 9.8 Neurons なので、900 回なら最悪でも約 8,850 Neurons。Workers AI の無料枠（1 日 10,000 Neurons、UTC 0 時に戻る）に
+ * 1 割ほど余裕を残して収まる（tests/prompt.test.ts で確かめる）。1000 回だと最悪で約 9,850 Neurons と余裕がほぼ無い。
+ * 以前の 2000 回のままだと、平均でも約 12,000 Neurons になり無料枠を超える。
  */
-export const DEFAULT_AI_DAILY_LIMIT = 2000
+export const DEFAULT_AI_DAILY_LIMIT = 900
 
 /**
  * 1 つの接続元（IPv4 はアドレス、IPv6 は /64）が 1 日（UTC）に AI を呼んでよい回数の既定値。
- * 1 回遊ぶのは 5 回 1 セットで 1 回だけ呼ぶので、20 セット分。全体の 2000 回を使い切るには 100 個の接続元が要る
- * （IPv4 なら約 100 アドレス。IPv6 は /64 単位なので /48 を 1 つ持てば足りる。受け入れる理由は index.ts 冒頭）。
+ * 1 回遊ぶのは 5 回 1 セットで 1 回だけ呼ぶので、20 セット分。全体の 900 回を使い切るには 45 個の接続元が要る
+ * （IPv4 なら約 45 アドレス。IPv6 は /64 単位なので /48 を 1 つ持てば足りる。受け入れる理由は index.ts 冒頭）。
  */
 export const DEFAULT_AI_DAILY_LIMIT_PER_CLIENT = 20
 
@@ -41,7 +44,7 @@ function parseNonNegativeInteger(raw: string | undefined, fallback: number): num
   return Number.isSafeInteger(value) ? value : fallback
 }
 
-/** AI_DAILY_LIMIT を 0 以上の整数として読む。0 なら AI を呼ばない。未設定・負・小数・数字以外は既定値（2000）に戻す */
+/** AI_DAILY_LIMIT を 0 以上の整数として読む。0 なら AI を呼ばない。未設定・負・小数・数字以外は既定値（900）に戻す */
 export function parseDailyLimit(raw: string | undefined): number {
   return parseNonNegativeInteger(raw, DEFAULT_AI_DAILY_LIMIT)
 }
