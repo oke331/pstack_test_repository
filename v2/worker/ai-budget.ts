@@ -7,7 +7,7 @@ import { DurableObject, type DurableObjectState } from 'cloudflare:workers'
 import { type BudgetResult, isValidClientKey, judgeUsage, parseClientDailyLimit, parseDailyLimit, utcDay } from './budget'
 
 export interface AiBudgetEnv {
-  /** 1 日（UTC）に AI を呼んでよい回数（全体）。0 なら呼ばない。0 以上の整数でなければ既定値 2000 */
+  /** 1 日（UTC）に AI を呼んでよい回数（全体）。0 なら呼ばない。0 以上の整数でなければ既定値 1000 */
   AI_DAILY_LIMIT?: string
   /** 1 つの接続元が 1 日（UTC）に AI を呼んでよい回数。0 なら呼ばない。0 以上の整数でなければ既定値 20 */
   AI_DAILY_LIMIT_PER_CLIENT?: string

@@ -12,7 +12,7 @@ function customize(options: ReturnType<typeof cloudflareOptions>, worker: Partia
 
 describe('vite.config.ts: npm run dev では本物の Workers AI を呼ばない', () => {
   it('開発サーバー（vite dev）では var AI_STUB="true" を足し、他の var は残す', () => {
-    const vars = { AI_ENABLED: 'true', AI_DAILY_LIMIT: '2000' }
+    const vars = { AI_ENABLED: 'true', AI_DAILY_LIMIT: '1000' }
     const result = customize(cloudflareOptions({ command: 'serve', isPreview: false }), { vars })
     expect(result).toEqual({ vars: { ...vars, AI_STUB: 'true' } })
     expect(DEV_ONLY_VARS).toEqual({ AI_STUB: 'true' })
