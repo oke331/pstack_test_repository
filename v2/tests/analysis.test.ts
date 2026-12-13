@@ -97,6 +97,15 @@ describe('analyzeSet: 観点（focus）の選び方', () => {
     expect(analyzeSet([250 + FIRST_ROUND_GAP_MS - 1, ...rest]).focus).not.toBe('立ち上がり')
   })
 
+  it('境界: 前後半の差は丸めた値で判定し、プロンプトに出す値と食い違わない（39.5 ms → 40 ms → 後半の集中）', () => {
+    const features = analyzeSet([250, 250, 260, 289, 290])
+    expect(features.trend).toBe(SLOWER_TREND_MS)
+    expect(features.focus).toBe('後半の集中')
+    // 38.5 ms は 39 ms に丸めるので後半の集中にしない
+    expect(analyzeSet([250, 250, 260, 288, 289]).trend).toBe(SLOWER_TREND_MS - 1)
+    expect(analyzeSet([250, 250, 260, 288, 289]).focus).not.toBe('後半の集中')
+  })
+
   it('境界: 前後半の差がちょうど SLOWER_TREND_MS なら後半の集中', () => {
     expect(analyzeSet([250, 250, 260, 250 + SLOWER_TREND_MS, 250 + SLOWER_TREND_MS]).focus).toBe('後半の集中')
     expect(analyzeSet([250, 250, 260, 249 + SLOWER_TREND_MS, 249 + SLOWER_TREND_MS]).focus).not.toBe('後半の集中')

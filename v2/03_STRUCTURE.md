@@ -99,8 +99,8 @@ v2/
 | `src/hooks/useGame.ts` | `useReducer(next)`、`waiting` の間のタイマー、`finished` での保存を束ねる | `useGame()`（状態、`press`、`start`、ベスト記録を返す） | 4.2, 7章, 8章 |
 | `src/App.tsx` | `pointerdown`・`keydown` を `useGame` に流し、`Stage` と `ResultPanel` を切り替える | なし | 5章 |
 | `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
-| `worker/analysis.ts` | 【任意】AI コメント用に、1 セットの記録の特徴（平均・最速・最遅・差・標準偏差・前後半の差・目安）と観点を出す。純粋関数 | `analyzeSet`、`levelOf`、`SetFeatures`、`Level`、`Focus`、閾値の定数 | 9.2 |
-| `worker/prompt.ts` | 【任意】AI コメントのシステムプロンプトと、特徴から作る本文 | `SYSTEM_PROMPT`、`FOCUS_TIPS`、`buildUserPrompt` | 9.2 |
+| `worker/analysis.ts` | 【任意】AI コメント用に、1 セットの記録の特徴（平均・最速・最遅・差・標準偏差・前後半の差・目安）と観点を出す。純粋関数 | `analyzeSet`、`levelOf`、`SetFeatures`、`Level`、`Focus`、閾値の定数（`STEADY_SPREAD_MS` を含む） | 9.2 |
+| `worker/prompt.ts` | 【任意】AI コメントのシステムプロンプトと、特徴から作る本文 | `SYSTEM_PROMPT`、`FOCUS_TIPS`、`pickTip`、`buildUserPrompt`、`NEXT_TARGET_STEP_MS`、`TOKENS_PER_CHAR`・`MAX_INPUT_CHARS`（日次予算の見積もりの前提） | 9.2 |
 | `worker/comment-text.ts` | 【任意】AI の応答から本文を取り出し、記号を除いて 3 行に整える。形に従わなくても中身があれば返す | `MAX_COMMENT_LENGTH`、`normalizeComment`、`extractComment` | 9.2 |
 | `src/comment-labels.ts` | 【任意】3 行のラベル。Worker と画面で共有 | `COMMENT_LABELS`、`splitLabel` | 9.1, 9.2 |
 | `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し。`/api/score` は `worker/score.ts` へ振り分ける | `fetch`（`/api/comment`・`/api/score` を振り分け）、`AiBudget`・`Leaderboard`（再 export。wrangler がクラスを見つけるため）、`MAX_BODY_BYTES`・`rateLimitKey`（`request.ts` から再 export） | 9章, 12章 |
@@ -182,7 +182,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | Dependabot | `.github/dependabot.yml` に npm（ディレクトリ `/v2`）と github-actions（ディレクトリ `/`）、weekly。`@cloudflare/vite-plugin` のメジャー更新は除外する（2.x は `wrangler.jsonc` を読まないため） |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
 | 全体順位の回数制限 | `worker/score.ts` で `ratelimits` バインディング `SCORE_LIMITER` を使い、接続元ごとに 60 秒あたり 5 回（キーは AI コメントと同じ）。加えて `Leaderboard` が 1 日（UTC）の上限を数える（全体 `RANKING_DAILY_LIMIT` 既定 5000、接続元ごと `RANKING_DAILY_LIMIT_PER_CLIENT` 既定 30。`"0"` なら受け付けない）。全体の上限切れは isolate のメモリに 60 秒、接続元ごとの上限切れは接続元のキーごとに 10 分（最大 1,000 件）覚える（AI コメントとは別）。止める手段は var `RANKING_ENABLED`（`"true"` 以外なら 204）。誰でも範囲内の偽の記録を送れることは受け入れている（仕様 12章「悪用について」）。汚れたときの作り直しは 6.1.3 |
-| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 1000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。どちらも `"0"` なら AI を呼ばない。全体の予算切れは isolate のメモリに 60 秒（`GLOBAL_EXHAUSTED_TTL_MS`、同じ UTC の日のうち）だけ覚え、その間は Durable Object を呼ばずに 429。AI を止める主な手段は var `AI_ENABLED`（`"true"` 以外なら 204）。`npm run dev` は既定でスタブ（`AI_STUB`、仕様 10章） |
+| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 900）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。どちらも `"0"` なら AI を呼ばない。全体の予算切れは isolate のメモリに 60 秒（`GLOBAL_EXHAUSTED_TTL_MS`、同じ UTC の日のうち）だけ覚え、その間は Durable Object を呼ばずに 429。AI を止める主な手段は var `AI_ENABLED`（`"true"` 以外なら 204）。`npm run dev` は既定でスタブ（`AI_STUB`、仕様 10章） |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
 

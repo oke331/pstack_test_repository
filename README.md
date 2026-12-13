@@ -93,7 +93,7 @@ flowchart LR
 | 制限 | 値 | 設定 |
 |---|---|---|
 | 接続元ごと | 60 秒あたり 5 回 | `wrangler.jsonc` の `ratelimits` |
-| 全体の 1 日（UTC） | 1000 回（1 回平均約 6 Neurons、最悪でも約 9,500 Neurons。無料枠の 1 日 10,000 Neurons に収まります） | var `AI_DAILY_LIMIT` |
+| 全体の 1 日（UTC） | 900 回（1 回平均約 6 Neurons、最悪でも約 8,850 Neurons。無料枠の 1 日 10,000 Neurons に収まります） | var `AI_DAILY_LIMIT` |
 | 接続元ごとの 1 日（UTC） | 20 回 | var `AI_DAILY_LIMIT_PER_CLIENT` |
 
 - 制限に当たると 429 を返します。全体の予算を使い切った日は、Worker がそれをメモリに覚え、その日のうちは Durable Object に問い合わせずに 429 を返します。

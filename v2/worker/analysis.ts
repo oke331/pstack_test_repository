@@ -67,10 +67,10 @@ export function levelOf(average: number): Level {
 const mean = (values: readonly number[]): number => values.reduce((sum, v) => sum + v, 0) / values.length
 
 /** 記録の特徴から観点を 1 つ選ぶ。上から順に見て、最初に当てはまったものにする */
-function chooseFocus(times: readonly number[], rawTrend: number, spread: number, average: number): Focus {
+function chooseFocus(times: readonly number[], trend: number, spread: number, average: number): Focus {
   const [first, ...rest] = times
   if (first !== undefined && rest.length > 0 && first - mean(rest) >= FIRST_ROUND_GAP_MS) return '立ち上がり'
-  if (rawTrend >= SLOWER_TREND_MS) return '後半の集中'
+  if (trend >= SLOWER_TREND_MS) return '後半の集中'
   if (spread >= LARGE_SPREAD_MS) return 'ばらつき'
   if (average >= SLOW_AVERAGE_MS) return '構え方'
   return '維持と次の目標'
@@ -86,7 +86,9 @@ export function analyzeSet(times: readonly number[]): SetFeatures {
   const spread = slowest - fastest
   const exactMean = mean(times)
   const stdDev = Math.round(Math.sqrt(mean(times.map((t) => (t - exactMean) ** 2))))
-  const rawTrend = mean(times.slice(-2)) - mean(times.slice(0, 2))
+  // 観点の判定とプロンプトの文で同じ値を使うよう、丸めてから比べる（39.5 ms は 40 ms として後半の集中）。
+  // −0 は 0 にそろえる（プロンプトに「-0」と出さない）
+  const trend = Math.round(mean(times.slice(-2)) - mean(times.slice(0, 2))) + 0
   return {
     times,
     average,
@@ -97,9 +99,8 @@ export function analyzeSet(times: readonly number[]): SetFeatures {
     spread,
     isSteady: spread < STEADY_SPREAD_MS,
     stdDev,
-    // −0 を 0 にそろえる（プロンプトに「-0」と出さない）
-    trend: Math.round(rawTrend) + 0,
+    trend,
     level: levelOf(average),
-    focus: chooseFocus(times, rawTrend, spread, average),
+    focus: chooseFocus(times, trend, spread, average),
   }
 }

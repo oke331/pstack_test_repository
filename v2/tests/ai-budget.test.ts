@@ -18,8 +18,8 @@ afterEach(() => {
 })
 
 describe('parseDailyLimit: AI_DAILY_LIMIT を 0 以上の整数として読む', () => {
-  it('既定は 1000（3 行のコメントで 1 回の Neurons が増えたため。仕様 9.2）', () => {
-    expect(DEFAULT_AI_DAILY_LIMIT).toBe(1000)
+  it('既定は 900（3 行のコメントで 1 回の Neurons が増えたため。無料枠に 1 割ほど余裕を残す。仕様 9.2）', () => {
+    expect(DEFAULT_AI_DAILY_LIMIT).toBe(900)
   })
 
   it.each([
@@ -33,7 +33,7 @@ describe('parseDailyLimit: AI_DAILY_LIMIT を 0 以上の整数として読む',
   })
 
   it.each([[undefined], [''], ['-5'], ['-0'], ['1.5'], ['abc'], ['1e3'], ['0x10'], ['99999999999999999999']])(
-    '不正な値 %j は 1000 に戻す',
+    '不正な値 %j は 900 に戻す',
     (raw) => {
       expect(parseDailyLimit(raw)).toBe(DEFAULT_AI_DAILY_LIMIT)
     },
@@ -175,12 +175,12 @@ describe('AiBudget.consume（Durable Object、SQLite）: 理由付きで 1 回�
     expect(rows('usage_by_client')).toEqual([{ day: '2026-12-13', client: 'a', count: 1 }])
   })
 
-  it('var が無ければ全体 1000 回・接続元ごと 20 回で止まる', async () => {
+  it('var が無ければ全体 900 回・接続元ごと 20 回で止まる', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T10:00:00Z') })
     const { budget, storage } = makeBudget()
     expect((await consumeTimes(budget, 'a', 21)).filter((r) => r === 'ok')).toHaveLength(20)
 
-    storage.db.prepare('UPDATE usage_total SET count = 999').run()
+    storage.db.prepare('UPDATE usage_total SET count = 899').run()
     expect(await budget.consume('b')).toBe('ok')
     expect(await budget.consume('c')).toBe('global')
   })

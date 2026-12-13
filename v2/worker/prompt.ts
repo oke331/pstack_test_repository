@@ -8,6 +8,17 @@ import { type Focus, type SetFeatures, STEADY_SPREAD_MS } from './analysis'
 /** そろっているセットの次の目標で、最速をどれだけ縮めるか */
 export const NEXT_TARGET_STEP_MS = 10
 
+/**
+ * 1 文字あたりの入力トークン数の見積もり。実測（2026-12-13、12 回）では、システムと本文を合わせた文字数に対して
+ * 0.68〜0.69（チャットの書式の分を含む）だったので、少し多めに置く
+ */
+export const TOKENS_PER_CHAR = 0.7
+/**
+ * システムと本文を合わせた長さ（コードポイント数）の上限。どの記録でもこれ以下になることをテストで確かめ、
+ * 日次の予算（budget.ts の DEFAULT_AI_DAILY_LIMIT）の見積もりに使う（約 600 トークン → 1 回最大約 9.8 Neurons）
+ */
+export const MAX_INPUT_CHARS = 860
+
 export const SYSTEM_PROMPT = [
   'あなたは反応速度ゲームのコーチです。5回の記録とその分析を読み、日本語で次の3行だけを返してください。',
   '良い点：渡された数字の中で、最速の回やばらつきの小ささなど実際に良いところを1つ選び、何回目か・何 ms かを入れて書く。',
@@ -64,7 +75,7 @@ const FOCUS_GUIDE: Readonly<Record<Exclude<Focus, '維持と次の目標'>, stri
 function guideFor(features: SetFeatures): string {
   if (features.focus !== '維持と次の目標') return FOCUS_GUIDE[features.focus]
   const gap = features.average - features.fastest
-  if (!features.isSteady) return `安定しているので、平均と最速の差 ${gap} ms を縮めることを次の目標として書く`
+  if (!features.isSteady) return `平均と最速の差 ${gap} ms を縮めることを次の目標として書く`
   const target = Math.max(0, features.fastest - NEXT_TARGET_STEP_MS)
   return [
     `最速と最遅の差 ${features.spread} ms は ${STEADY_SPREAD_MS} ms 未満でそろっているので、差を乱れや遅れとして書かず、次の目標を課題として書く。`,

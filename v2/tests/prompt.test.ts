@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { COMMENT_LABELS } from '../src/comment-labels'
 import { analyzeSet, STEADY_SPREAD_MS, type Focus } from '../worker/analysis'
-import { buildUserPrompt, FOCUS_TIPS, NEXT_TARGET_STEP_MS, pickTip, SYSTEM_PROMPT } from '../worker/prompt'
+import { AI_MAX_TOKENS } from '../worker/index'
+import { DEFAULT_AI_DAILY_LIMIT } from '../worker/budget'
+import {
+  buildUserPrompt,
+  FOCUS_TIPS,
+  MAX_INPUT_CHARS,
+  NEXT_TARGET_STEP_MS,
+  pickTip,
+  SYSTEM_PROMPT,
+  TOKENS_PER_CHAR,
+} from '../worker/prompt'
 
 const FOCUSES: Focus[] = ['立ち上がり', '後半の集中', 'ばらつき', '構え方', '維持と次の目標']
 
@@ -126,6 +136,17 @@ describe('buildUserPrompt', () => {
     expect(prompt).not.toContain('乱れや遅れとして書かず')
   })
 
+  it('維持と次の目標でそろっていない（差 30〜119 ms）なら「安定」とは書かない', () => {
+    // 平均 272、最速 220、差 110 ms: 立ち上がり・後半・ばらつき・構え方のどれにも当たらない
+    const features = analyzeSet([250, 300, 220, 330, 260])
+    expect(features.focus).toBe('維持と次の目標')
+    expect(features.isSteady).toBe(false)
+    const prompt = buildUserPrompt(features)
+    expect(prompt).not.toContain('安定')
+    expect(prompt).not.toContain('そろって')
+    expect(prompt).toContain('平均と最速の差 52 ms を縮めること')
+  })
+
   it('最速が目標の幅より小さくても、目標は 0 ms を下回らない', () => {
     const prompt = buildUserPrompt(analyzeSet([5, 6, 7, 8, 9]))
     expect(prompt).toContain('縮めて 0 ms を目指す')
@@ -134,5 +155,54 @@ describe('buildUserPrompt', () => {
   it('ほかの観点では、差が小さくても次の目標の書き方にしない', () => {
     // ゆっくりで安定（差 20 ms）→ 構え方
     expect(buildUserPrompt(analyzeSet([420, 410, 430, 415, 425]))).not.toContain('乱れや遅れとして書かず')
+  })
+})
+
+describe('入力の長さ（日次予算の見積もりの前提）', () => {
+  /** 決まった種から作る疑似乱数（線形合同法）。テストを毎回同じにする */
+  function* lcg(seed: number): Generator<number> {
+    let x = seed
+    for (;;) {
+      x = (x * 1_103_515_245 + 12_345) % 2 ** 31
+      yield x / 2 ** 31
+    }
+  }
+
+  /** 観点ごとに長くなりやすい記録（桁の多い値・目標の例が入るそろったセット）と、広い範囲の疑似乱数の記録 */
+  function candidateSets(): number[][] {
+    const extremes = [
+      [10_000, 10_000, 10_000, 10_000, 10_000],
+      [10_000, 0, 0, 0, 0],
+      [0, 0, 0, 10_000, 10_000],
+      [0, 10_000, 0, 10_000, 0],
+      [349, 340, 345, 330, 335],
+      [349, 349, 349, 349, 349],
+      [349, 460, 300, 345, 299],
+    ]
+    const random = lcg(42)
+    const next = () => random.next().value as number
+    const sampled = Array.from({ length: 20_000 }, (_, i) => {
+      // 半分は 0〜10000 の全域、半分は観点「維持と次の目標」になりやすい 100〜470
+      const [low, high] = i % 2 === 0 ? [0, 10_000] : [100, 470]
+      return Array.from({ length: 5 }, () => Math.floor(low + next() * (high - low + 1)))
+    })
+    return [...extremes, ...sampled]
+  }
+
+  it(`システムと本文を合わせた長さは、どの記録でも MAX_INPUT_CHARS（${MAX_INPUT_CHARS} 文字）以下`, () => {
+    const systemLength = Array.from(SYSTEM_PROMPT).length
+    const longest = Math.max(...candidateSets().map((times) => Array.from(buildUserPrompt(analyzeSet(times))).length))
+    expect(systemLength + longest).toBeLessThanOrEqual(MAX_INPUT_CHARS)
+  })
+
+  it('長さの上限から見積もった 1 回の最大 Neurons で、既定の日次予算が無料枠（10,000 Neurons）に収まる', () => {
+    // Workers AI の gemma-4-26b-a4b-it の料金（100 万トークンあたり）。notes/ai-model-selection.md
+    const INPUT_NEURONS_PER_MILLION = 9_091
+    const OUTPUT_NEURONS_PER_MILLION = 27_273
+    const FREE_NEURONS_PER_DAY = 10_000
+    const inputTokens = Math.ceil(MAX_INPUT_CHARS * TOKENS_PER_CHAR)
+    const perCall =
+      (inputTokens * INPUT_NEURONS_PER_MILLION + AI_MAX_TOKENS * OUTPUT_NEURONS_PER_MILLION) / 1_000_000
+    expect(perCall * DEFAULT_AI_DAILY_LIMIT).toBeLessThanOrEqual(FREE_NEURONS_PER_DAY * 0.9)
   })
 })
