@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import worker, {
+  AI_MAX_TOKENS,
+  AI_TEMPERATURE,
   AI_TIMEOUT_MS,
   DEFAULT_MODEL,
   MAX_BODY_BYTES,
@@ -13,6 +15,9 @@ import worker, {
 import * as workerEntry from '../worker/index'
 import { AiBudget as AiBudgetClass } from '../worker/ai-budget'
 import { GLOBAL_EXHAUSTED_TTL_MS, resetBudgetCacheForTesting } from '../worker/budget-cache'
+import { analyzeSet } from '../worker/analysis'
+import { buildUserPrompt, SYSTEM_PROMPT } from '../worker/prompt'
+import { COMMENT_LABELS } from '../src/comment-labels'
 
 const TIMES = [312, 287, 265, 251, 240]
 const ORIGIN = 'https://example.test'
@@ -127,12 +132,25 @@ describe('POST /api/comment: 正常系', () => {
     expect(res.json).toEqual({ comment: '徐々にタイムが縮まっていて素晴らしいです。' })
   })
 
-  it('平均・最速は送られた値を使わず times から再計算してプロンプトに入れる', async () => {
+  it('平均・最速は送られた値を使わず、times から出した特徴でプロンプトを作る', async () => {
     const { env, run } = makeEnv()
     await call(post({ times: TIMES, average: 1, fastest: 9999 }), env)
     const input = run.mock.calls[0]![1] as { messages: { role: string; content: string }[] }
-    const user = input.messages.find((m) => m.role === 'user')!.content
-    expect(user).toBe('5回の記録: 312, 287, 265, 251, 240 ms。平均 271 ms、最速 240 ms。')
+    expect(input.messages).toEqual([
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: buildUserPrompt(analyzeSet(TIMES)) },
+    ])
+    const user = input.messages[1]!.content
+    expect(user).toContain('平均 271 ms')
+    expect(user).toContain('最速 240 ms')
+    expect(user).not.toContain('9999')
+  })
+
+  it('3 行（良い点・課題・次の一手）の応答は、改行を残して返す', async () => {
+    const three = '良い点：5回目の240 msが最速です。\n課題：1回目が312 msと遅めです。\n次の一手：構えを早めに作る。'
+    const { env } = makeEnv({ AI: { run: vi.fn(async () => aiReply(`**${three}**\n`)) } })
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.json).toEqual({ comment: three })
   })
 
   it('AI_MODEL のモデルを、推論オフの指定付きで呼ぶ', async () => {
@@ -141,7 +159,14 @@ describe('POST /api/comment: 正常系', () => {
     const [model, input] = run.mock.calls[0]!
     expect(model).toBe('@cf/test/model')
     expect(input.chat_template_kwargs).toEqual({ enable_thinking: false })
-    expect(input.max_tokens).toBe(120)
+    expect(input.max_tokens).toBe(AI_MAX_TOKENS)
+    expect(input.temperature).toBe(AI_TEMPERATURE)
+  })
+
+  it('3 行に足りる出力の上限と、言い回しが変わる程度の温度にする（仕様 9.2 の実測）', () => {
+    expect(AI_MAX_TOKENS).toBe(160)
+    expect(AI_TEMPERATURE).toBeGreaterThanOrEqual(0.8)
+    expect(AI_TEMPERATURE).toBeLessThanOrEqual(0.9)
   })
 
   it('AI_MODEL が空なら既定のモデルを使う', async () => {
@@ -150,14 +175,14 @@ describe('POST /api/comment: 正常系', () => {
     expect(run.mock.calls[0]?.[0]).toBe(DEFAULT_MODEL)
   })
 
-  it('80 文字を超えるコメントは 80 文字に切り詰める（絵文字などのサロゲートペアを壊さない）', async () => {
-    const long = '😀'.repeat(50) + 'あ'.repeat(50)
+  it(`${MAX_COMMENT_LENGTH} 文字を超える 1 行のコメントは切り詰める（絵文字などのサロゲートペアを壊さない）`, async () => {
+    const long = '😀'.repeat(100) + 'あ'.repeat(100)
     const { env } = makeEnv({ AI: { run: vi.fn(async () => aiReply(long)) } })
     const res = await call(post({ times: TIMES }), env)
     expect(res.status).toBe(200)
     const comment = res.json.comment as string
     expect(Array.from(comment)).toHaveLength(MAX_COMMENT_LENGTH)
-    expect(comment).toBe('😀'.repeat(50) + 'あ'.repeat(30))
+    expect(comment).toBe('😀'.repeat(100) + 'あ'.repeat(MAX_COMMENT_LENGTH - 100))
   })
 
   it('前後の空白・改行を取り除く', async () => {
@@ -840,6 +865,10 @@ describe('POST /api/comment: 開発用のスタブ（AI_STUB）', () => {
   it('スタブは画面に出せる長さ（80 文字以内）の空でない文', () => {
     expect(STUB_COMMENT.trim()).not.toBe('')
     expect(Array.from(STUB_COMMENT).length).toBeLessThanOrEqual(MAX_COMMENT_LENGTH)
+    // 本物と同じ 3 行の形（画面の表示を開発サーバーで確かめられるように）
+    const lines = STUB_COMMENT.split('\n')
+    expect(lines).toHaveLength(3)
+    lines.forEach((line, i) => expect(line.startsWith(COMMENT_LABELS[i]!)).toBe(true))
   })
 
   it('スタブでも検査・回数制限・日次の予算はそのまま通す（ローカルで流れを確かめられる）', async () => {

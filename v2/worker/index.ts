@@ -7,11 +7,11 @@
 //   → 接続元 IP（CF-Connecting-IP）→ IP ごとの回数制限 → 日次の予算（Durable Object）→ AI
 // 停止スイッチを回数制限より前に置くのは、止めている間に枠を消費させないため。
 //
-// 日次の予算は全体（AI_DAILY_LIMIT、既定 2000 回）と接続元ごと（AI_DAILY_LIMIT_PER_CLIENT、既定 20 回）の 2 段。
+// 日次の予算は全体（AI_DAILY_LIMIT、既定 1000 回）と接続元ごと（AI_DAILY_LIMIT_PER_CLIENT、既定 20 回）の 2 段。
 // 接続元ごとの上限があるので、1 つの IP（IPv6 は /64）では全体の予算を使い切れない
 // （60 秒 5 回の制限だけだと 1 つの IP から 1 日 7,200 回送れて、1 つで使い切れた）。
-// ただし使い切るのに要る数は IP の種類で違う。IPv4 では約 100 個のアドレスが要る。
-// IPv6 は /64 単位で数えるので、/56・/48 を持つ 1 契約は中の /64 を替えるだけで 100 個の接続元になれる
+// ただし使い切るのに要る数は IP の種類で違う。IPv4 では約 50 個のアドレスが要る。
+// IPv6 は /64 単位で数えるので、/56・/48 を持つ 1 契約は中の /64 を替えるだけで 50 個の接続元になれる
 // （/48 が 1 つあれば足り、数分で使い切れる）。使い切られると、他の利用者は UTC 0 時までコメントを受け取れない。
 // それでもよいとしている理由: 困るのは UTC 0 時まで AI コメントが出ないことだけで、ゲーム本体は変わらず動く（AC-9）。
 // 一方で課金・無料枠の超過は、この予算で確実に止まる。
@@ -32,9 +32,12 @@
 // 開発用のスタブ: var AI_STUB が "true" なら本物の AI を呼ばず、決まった文（STUB_COMMENT）を返す。
 // npm run dev（vite dev）でだけ vite.config.ts が足す。本番の wrangler.jsonc には書かない。
 
-import { ROUNDS_PER_SET, summarize } from '../src/logic'
+import { ROUNDS_PER_SET } from '../src/logic'
+import { analyzeSet } from './analysis'
 import { type BudgetResult, parseClientDailyLimit, parseDailyLimit, utcDay } from './budget'
 import { isBudgetExhausted, markBudgetExhausted } from './budget-cache'
+import { extractComment } from './comment-text'
+import { buildUserPrompt, SYSTEM_PROMPT } from './prompt'
 import {
   checkLimit,
   checkRequestHeaders,
@@ -53,20 +56,30 @@ export { AiBudget } from './ai-budget'
 export { Leaderboard } from './leaderboard'
 // テスト・他のモジュールが今までどおり入口から読めるよう、移した定数と関数を出し直す
 export { MAX_BODY_BYTES, rateLimitKey } from './request'
+export { extractComment, MAX_COMMENT_LENGTH } from './comment-text'
 
 export const DEFAULT_MODEL = '@cf/google/gemma-4-26b-a4b-it'
 export const MAX_TIME_MS = 10_000
+/** AI の応答を待つ上限。実測（2026-12-13、39 回）は中央値 1.7 秒・p95 2.7 秒で収まる */
 export const AI_TIMEOUT_MS = 3_000
-export const MAX_COMMENT_LENGTH = 80
-/** AI_STUB="true"（開発用）のときに返す文。本物の AI は呼ばない */
-export const STUB_COMMENT = '開発用のスタブです。本物の AI は呼んでいません。'
+/**
+ * 出力トークンの上限。3 行の応答は実測で最大 80 トークンなので、その 2 倍にした。
+ * 足りずに途中で切れた応答（finish_reason が length）は使わない（extractComment）ので、少なすぎると失敗が増える。
+ * 多すぎると 1 回の Neurons の最大が増え、日次の予算（budget.ts の DEFAULT_AI_DAILY_LIMIT）の見積もりが変わる
+ */
+export const AI_MAX_TOKENS = 160
+/** 同じような記録でも言い回しが少し変わるよう高めにする。0.9 でも 39 回すべてが 3 行の形に従った（仕様 9.2） */
+export const AI_TEMPERATURE = 0.9
+/** AI_STUB="true"（開発用）のときに返す文。本物の AI は呼ばない。形は本物と同じ 3 行（仕様 9.2） */
+export const STUB_COMMENT = [
+  '良い点：これは開発用の見本です。最速は4回目の241 msで、速い水準です。',
+  '課題：3回目だけ312 msと遅く、最速との差が71 msあります。',
+  '次の一手：毎回、合図の前に一度息を整えてから構えてみましょう。',
+].join('\n')
 
 const COMMENT_PATH = '/api/comment'
 /** 日次の予算を数える Durable Object の名前。常に同じ 1 インスタンスを使う */
 export const AI_BUDGET_NAME = 'global'
-
-const SYSTEM_PROMPT =
-  'あなたは反応速度ゲームの結果に、ひとことコメントを返すアシスタントです。日本語で1〜2文、80文字以内で、前向きに励ますコメントだけを返してください。前置き・記号・絵文字・英語は使わないでください。'
 
 /** AiBudget（worker/ai-budget.ts）のスタブのうち、この Worker が使う部分。RPC なので戻り値は必ず Promise */
 export interface AiBudgetStub {
@@ -161,11 +174,6 @@ async function checkBudget(env: Env, clientKey: string): Promise<Response | null
   }
 }
 
-function userPrompt(times: readonly number[]): string {
-  const { average, fastest } = summarize(times)
-  return `5回の記録: ${times.join(', ')} ms。平均 ${average} ms、最速 ${fastest} ms。`
-}
-
 /** ms 以内に終わらなければ controller を中断し、待つのもやめる */
 function withTimeout<T>(promise: Promise<T>, ms: number, controller: AbortController): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -178,18 +186,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, controller: AbortContro
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
-/** モデルの応答から本文を取り出す。途中で切れた・空・想定外の形なら null。 */
-export function extractComment(output: unknown): string | null {
-  const choice = (output as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[] } | null)
-    ?.choices?.[0]
-  const content = choice?.message?.content
-  if (typeof content !== 'string' || choice?.finish_reason !== 'stop') return null
-  const trimmed = content.trim()
-  if (trimmed === '') return null
-  // サロゲートペア（絵文字など）を途中で切らないよう、コードポイント単位で数える
-  return Array.from(trimmed).slice(0, MAX_COMMENT_LENGTH).join('')
-}
-
 async function generateComment(env: Env, times: readonly number[]): Promise<string | null> {
   const model = env.AI_MODEL?.trim() || DEFAULT_MODEL
   // 打ち切ったときに AI 側の処理も止められるよう signal を渡す
@@ -200,10 +196,10 @@ async function generateComment(env: Env, times: readonly number[]): Promise<stri
       {
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userPrompt(times) },
+          { role: 'user', content: buildUserPrompt(analyzeSet(times)) },
         ],
-        max_tokens: 120,
-        temperature: 0.7,
+        max_tokens: AI_MAX_TOKENS,
+        temperature: AI_TEMPERATURE,
         // gemma-4 は推論を切らないと本文が空になる（notes/ai-model-selection.md）
         chat_template_kwargs: { enable_thinking: false },
       },
