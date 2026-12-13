@@ -1,0 +1,329 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MAX_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS } from '../src/ranking'
+import { Leaderboard as LeaderboardClass } from '../worker/leaderboard'
+import worker, { Leaderboard, MAX_BODY_BYTES, type Env } from '../worker/index'
+import { LEADERBOARD_NAME, type LeaderboardStub } from '../worker/score'
+
+const TIMES = [312, 287, 265, 251, 240] // 平均 271
+const ORIGIN = 'https://example.test'
+const URL_SCORE = `${ORIGIN}/api/score`
+const IP = '203.0.113.7'
+const BASE_HEADERS = { 'Content-Type': 'application/json', Origin: ORIGIN, 'CF-Connecting-IP': IP }
+
+function makeEnv(overrides: Partial<Env> = {}) {
+  const submit = vi.fn<LeaderboardStub['submit']>(async () => ({ rank: 3, total: 10 }))
+  const idFromName = vi.fn<Env['LEADERBOARD']['idFromName']>(() => 'leaderboard-id')
+  const getLeaderboard = vi.fn<Env['LEADERBOARD']['get']>(() => ({ submit }))
+  const scoreLimit = vi.fn<Env['SCORE_LIMITER']['limit']>(async () => ({ success: true }))
+  const commentLimit = vi.fn<Env['COMMENT_LIMITER']['limit']>(async () => ({ success: true }))
+  const run = vi.fn<Env['AI']['run']>(async () => ({}))
+  const consume = vi.fn(async () => 'ok' as const)
+  const tryConsume = vi.fn(async () => true)
+  const budgetGet = vi.fn<Env['AI_BUDGET']['get']>(() => ({ consume, tryConsume }))
+  const env: Env = {
+    AI: { run },
+    COMMENT_LIMITER: { limit: commentLimit },
+    AI_BUDGET: { idFromName: () => 'budget-id', get: budgetGet },
+    ASSETS: { fetch: async () => new Response('asset') },
+    SCORE_LIMITER: { limit: scoreLimit },
+    LEADERBOARD: { idFromName, get: getLeaderboard },
+    AI_ENABLED: 'true',
+    RANKING_ENABLED: 'true',
+    ...overrides,
+  }
+  return { env, submit, idFromName, getLeaderboard, scoreLimit, commentLimit, run, budgetGet }
+}
+
+function post(body: unknown, headers: Record<string, string> = {}) {
+  return new Request(URL_SCORE, {
+    method: 'POST',
+    headers: { ...BASE_HEADERS, ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+/** headers に書いたものだけを付けたリクエスト */
+function postWith(headers: Record<string, string>, body: unknown = { times: TIMES }) {
+  return new Request(URL_SCORE, { method: 'POST', headers, body: JSON.stringify(body) })
+}
+
+async function call(request: Request, env: Env) {
+  const response = await worker.fetch(request, env)
+  const text = await response.text()
+  const isJson = response.headers.get('Content-Type')?.includes('application/json') ?? false
+  return { status: response.status, text, json: isJson ? JSON.parse(text) : null, headers: response.headers }
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('POST /api/score: 正常系', () => {
+  it('名前 "global" の 1 インスタンスに平均を送り、順位と全セット数を 200 で返す（キャッシュさせない）', async () => {
+    const { env, submit, idFromName, getLeaderboard } = makeEnv()
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(200)
+    expect(res.json).toEqual({ rank: 3, total: 10 })
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(LEADERBOARD_NAME).toBe('global')
+    expect(idFromName).toHaveBeenCalledWith('global')
+    expect(getLeaderboard).toHaveBeenCalledWith('leaderboard-id')
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit).toHaveBeenCalledWith(271)
+  })
+
+  it.each([
+    [[250, 251, 250, 251, 251], 251], // 250.6 → 251
+    [[250, 251, 250, 251, 250], 250], // 250.4 → 250
+  ])('平均は画面と同じ四捨五入で Worker が計算する（%j → %d）', async (times, average) => {
+    const { env, submit } = makeEnv()
+    await call(post({ times }), env)
+    expect(submit).toHaveBeenCalledWith(average)
+  })
+
+  it('送られた average などは使わない', async () => {
+    const { env, submit } = makeEnv()
+    await call(post({ times: TIMES, average: 100, rank: 1 }), env)
+    expect(submit).toHaveBeenCalledWith(271)
+  })
+
+  it(`境界値 ${MIN_PLAUSIBLE_MS} と ${MAX_PLAUSIBLE_MS} は受け付ける`, async () => {
+    const { env, submit } = makeEnv()
+    const res = await call(post({ times: [MIN_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS, MAX_PLAUSIBLE_MS, MAX_PLAUSIBLE_MS, MAX_PLAUSIBLE_MS] }), env)
+    expect(res.status).toBe(200)
+    expect(submit).toHaveBeenCalledWith(3040)
+  })
+
+  it('AI コメントの回数制限・予算・AI には触らない', async () => {
+    const { env, commentLimit, run, budgetGet } = makeEnv()
+    await call(post({ times: TIMES }), env)
+    expect(commentLimit).not.toHaveBeenCalled()
+    expect(budgetGet).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/score: 入力検査（400、何も数えない）', () => {
+  it.each([
+    ['times が無い', {}],
+    ['配列でない本文', [TIMES]],
+    ['null', null],
+    ['times が配列でない', { times: '312,287' }],
+    ['4 回分', { times: TIMES.slice(0, 4) }],
+    ['6 回分', { times: [...TIMES, 300] }],
+    ['小数', { times: [312, 287, 265, 251, 240.5] }],
+    ['文字列の数', { times: [312, 287, 265, 251, '240'] }],
+    [`${MIN_PLAUSIBLE_MS - 1} ms（人には無理な速さ）`, { times: [312, 287, 265, 251, MIN_PLAUSIBLE_MS - 1] }],
+    [`${MAX_PLAUSIBLE_MS + 1} ms（遅すぎる）`, { times: [312, 287, 265, 251, MAX_PLAUSIBLE_MS + 1] }],
+    ['0 ms', { times: [0, 0, 0, 0, 0] }],
+    ['負の数', { times: [312, 287, 265, 251, -1] }],
+  ])('%s は 400', async (_label, body) => {
+    const { env, submit, scoreLimit } = makeEnv()
+    const res = await call(post(body), env)
+    expect(res.status).toBe(400)
+    expect(res.json).toEqual({ error: 'bad_request' })
+    expect(scoreLimit).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('JSON として読めない本文は 400', async () => {
+    const { env, submit } = makeEnv()
+    const res = await call(post('{"times": ['), env)
+    expect(res.status).toBe(400)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it(`${MAX_BODY_BYTES} バイトを超える本文は 400（Content-Length の申告でも実際の大きさでも）`, async () => {
+    const { env, submit } = makeEnv()
+    const big = JSON.stringify({ times: TIMES, pad: 'x'.repeat(MAX_BODY_BYTES) })
+    expect((await call(post(big), env)).status).toBe(400)
+    expect((await call(post({ times: TIMES }, { 'Content-Length': String(MAX_BODY_BYTES + 1) }), env)).status).toBe(400)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('CF-Connecting-IP が無い・空なら 400（共通のキーで数えない）', async () => {
+    const { env, submit, scoreLimit } = makeEnv()
+    const headers = { 'Content-Type': 'application/json', Origin: ORIGIN }
+    expect((await call(postWith(headers), env)).status).toBe(400)
+    expect((await call(postWith({ ...headers, 'CF-Connecting-IP': '  ' }), env)).status).toBe(400)
+    expect(scoreLimit).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/score: メソッド・Origin・Content-Type', () => {
+  it('GET は 405（Allow: POST）', async () => {
+    const { env } = makeEnv()
+    const res = await call(new Request(URL_SCORE), env)
+    expect(res.status).toBe(405)
+    expect(res.headers.get('Allow')).toBe('POST')
+  })
+
+  it.each([
+    ['Origin が無い', {}],
+    ['別サイト', { Origin: 'https://evil.example' }],
+    ['null', { Origin: 'null' }],
+  ])('%s は 403', async (_label, origin) => {
+    const { env, submit } = makeEnv()
+    const res = await call(postWith({ 'Content-Type': 'application/json', 'CF-Connecting-IP': IP, ...origin }), env)
+    expect(res.status).toBe(403)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it.each(['text/plain', 'application/x-www-form-urlencoded', ''])('Content-Type %j は 415', async (type) => {
+    const { env, submit } = makeEnv()
+    const res = await call(post({ times: TIMES }, { 'Content-Type': type }), env)
+    expect(res.status).toBe(415)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('application/json; charset=utf-8 は受け付ける', async () => {
+    const { env } = makeEnv()
+    expect((await call(post({ times: TIMES }, { 'Content-Type': 'application/json; charset=utf-8' }), env)).status).toBe(200)
+  })
+})
+
+describe('POST /api/score: 停止スイッチ（RANKING_ENABLED）', () => {
+  it.each([undefined, 'false', 'TRUE', '', '1'])('%j なら回数制限も数えず、Durable Object も呼ばずに 204', async (value) => {
+    const { env, submit, scoreLimit } = makeEnv({ RANKING_ENABLED: value })
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(204)
+    expect(res.text).toBe('')
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(scoreLimit).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('止めているときは CF-Connecting-IP が無くても 204（IP の確認は停止スイッチの後）', async () => {
+    const { env } = makeEnv({ RANKING_ENABLED: 'false' })
+    const res = await call(postWith({ 'Content-Type': 'application/json', Origin: ORIGIN }), env)
+    expect(res.status).toBe(204)
+  })
+
+  it('止めていても範囲外の記録は 400（本文の検査は停止スイッチより前）', async () => {
+    const { env } = makeEnv({ RANKING_ENABLED: 'false' })
+    expect((await call(post({ times: [1, 1, 1, 1, 1] }), env)).status).toBe(400)
+  })
+
+  it('AI_ENABLED とは別のスイッチ（AI を止めても順位は動く）', async () => {
+    const { env } = makeEnv({ AI_ENABLED: 'false' })
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+  })
+})
+
+describe('POST /api/score: 接続元ごとの回数制限（SCORE_LIMITER）', () => {
+  it.each([
+    [IP, IP],
+    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64'],
+    ['::ffff:192.0.2.1', '192.0.2.1'],
+  ])('%s はキー %s で数える（AI コメントと同じキーの決め方）', async (ip, key) => {
+    const { env, scoreLimit } = makeEnv()
+    await call(post({ times: TIMES }, { 'CF-Connecting-IP': ip }), env)
+    expect(scoreLimit).toHaveBeenCalledWith({ key })
+  })
+
+  it('制限に当たったら 429 で、数えない', async () => {
+    const { env, submit } = makeEnv()
+    env.SCORE_LIMITER.limit = vi.fn(async () => ({ success: false }))
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(429)
+    expect(res.json).toEqual({ error: 'rate_limited' })
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('制限の確認自体が失敗したら 502（詳細は返さない）で、数えない', async () => {
+    const { env, submit } = makeEnv()
+    env.SCORE_LIMITER.limit = vi.fn(async () => {
+      throw new Error('limiter secret-detail')
+    })
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(502)
+    expect(res.json).toEqual({ error: 'ranking_unavailable' })
+    expect(res.text).not.toContain('secret-detail')
+    expect(submit).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/score: Durable Object（LEADERBOARD）の失敗', () => {
+  it('submit が例外を投げたら 502（詳細は返さない）', async () => {
+    const { env, submit } = makeEnv()
+    submit.mockRejectedValue(new Error('storage secret-detail'))
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(502)
+    expect(res.json).toEqual({ error: 'ranking_unavailable' })
+    expect(res.text).not.toContain('secret-detail')
+  })
+
+  it('スタブの取得が同期的に例外を投げても 502', async () => {
+    const { env, getLeaderboard } = makeEnv()
+    getLeaderboard.mockImplementation(() => {
+      throw new Error('no binding')
+    })
+    expect((await call(post({ times: TIMES }), env)).status).toBe(502)
+  })
+
+  it.each([null, {}, { rank: 0, total: 1 }, { rank: 5, total: 4 }, { rank: '1', total: 1 }])(
+    '返事の形が想定外（%j）なら 502',
+    async (reply) => {
+      const { env, submit } = makeEnv()
+      submit.mockResolvedValue(reply as never)
+      expect((await call(post({ times: TIMES }), env)).status).toBe(502)
+    },
+  )
+})
+
+describe('POST /api/score: 検査の順番', () => {
+  it('メソッド → Origin: Origin の無い GET は 405', async () => {
+    const { env } = makeEnv()
+    expect((await call(new Request(URL_SCORE, { method: 'GET' }), env)).status).toBe(405)
+  })
+
+  it('Origin → Content-Type: 別サイトからの text/plain は 403', async () => {
+    const { env } = makeEnv()
+    const res = await call(postWith({ 'Content-Type': 'text/plain', Origin: 'https://evil.example' }), env)
+    expect(res.status).toBe(403)
+  })
+
+  it('Content-Type → 本文: text/plain で大きな Content-Length でも 415', async () => {
+    const { env } = makeEnv()
+    const res = await call(post({ times: TIMES }, { 'Content-Type': 'text/plain', 'Content-Length': '999999' }), env)
+    expect(res.status).toBe(415)
+  })
+
+  it('本文 → 停止スイッチ → 接続元 IP → 回数制限 → Durable Object', async () => {
+    const { env, scoreLimit, submit } = makeEnv()
+    const order: string[] = []
+    scoreLimit.mockImplementation(async () => {
+      order.push('limit')
+      return { success: true }
+    })
+    submit.mockImplementation(async () => {
+      order.push('submit')
+      return { rank: 1, total: 1 }
+    })
+    await call(post({ times: TIMES }), env)
+    expect(order).toEqual(['limit', 'submit'])
+  })
+})
+
+describe('振り分け', () => {
+  it('wrangler が見つけられるよう、Leaderboard のクラスを Worker の入口から export する', () => {
+    expect(Leaderboard).toBe(LeaderboardClass)
+  })
+
+  it('/api/comment は順位の回数制限・Durable Object に触らない', async () => {
+    const { env, scoreLimit, getLeaderboard } = makeEnv()
+    await call(new Request(`${ORIGIN}/api/comment`, { method: 'POST', headers: BASE_HEADERS, body: JSON.stringify({ times: TIMES }) }), env)
+    expect(scoreLimit).not.toHaveBeenCalled()
+    expect(getLeaderboard).not.toHaveBeenCalled()
+  })
+
+  it('知らない /api/* は今までどおり 404', async () => {
+    const { env } = makeEnv()
+    expect((await call(new Request(`${ORIGIN}/api/scores`, { method: 'POST' }), env)).status).toBe(404)
+  })
+})

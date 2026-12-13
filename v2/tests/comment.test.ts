@@ -39,6 +39,9 @@ function makeEnv(overrides: Partial<Env> = {}) {
     COMMENT_LIMITER: { limit },
     AI_BUDGET: { idFromName, get: getBudget },
     ASSETS: { fetch: assetsFetch },
+    // /api/score（tests/score.test.ts）の分。/api/comment では使わない
+    SCORE_LIMITER: { limit: vi.fn(async () => ({ success: true })) },
+    LEADERBOARD: { idFromName: () => 'leaderboard-id', get: () => ({ submit: async () => ({ rank: 1, total: 1 }) }) },
     AI_MODEL: '@cf/test/model',
     AI_ENABLED: 'true',
     ...overrides,

@@ -1,8 +1,8 @@
-// 担当: SHINODA（AI コメント）。指示書は tasks/SHINODA.md、仕様は 02_SPECIFICATION.md 9章。
-// POST /api/comment だけをここで処理し、それ以外は静的アセットへ渡す。
-// 失敗の詳細は利用者に返さない（ログにだけ残す）。
+// 担当: SHINODA（AI コメント・全体順位）。指示書は tasks/SHINODA.md、仕様は 02_SPECIFICATION.md 9章・12章。
+// POST /api/comment（AI コメント）と POST /api/score（全体順位、worker/score.ts）をここで振り分け、それ以外は静的アセットへ渡す。
+// 失敗の詳細は利用者に返さない（ログにだけ残す）。検査の部品は worker/request.ts で 2 つの API が共有する。
 //
-// 課金される AI 呼び出しを守るため、次の順で確かめる（安いもの・回数を数えないものが先）:
+// /api/comment では、課金される AI 呼び出しを守るため、次の順で確かめる（安いもの・回数を数えないものが先）:
 //   メソッド → Origin → Content-Type → 本文の大きさ・読み込み → JSON の検査 → 停止スイッチ
 //   → 接続元 IP（CF-Connecting-IP）→ IP ごとの回数制限 → 日次の予算（Durable Object）→ AI
 // 停止スイッチを回数制限より前に置くのは、止めている間に枠を消費させないため。
@@ -35,33 +35,38 @@
 import { ROUNDS_PER_SET, summarize } from '../src/logic'
 import { type BudgetResult, parseClientDailyLimit, parseDailyLimit, utcDay } from './budget'
 import { isBudgetExhausted, markBudgetExhausted } from './budget-cache'
+import {
+  checkLimit,
+  checkRequestHeaders,
+  clientKeyOf,
+  error,
+  errorName,
+  json,
+  noContent,
+  type RateLimiter,
+  readJsonBody,
+} from './request'
+import { handleScore, SCORE_PATH, type ScoreEnv } from './score'
 
 // wrangler が Durable Object のクラスを見つけられるよう、入口から export する（wrangler.jsonc の durable_objects）
 export { AiBudget } from './ai-budget'
+export { Leaderboard } from './leaderboard'
+// テスト・他のモジュールが今までどおり入口から読めるよう、移した定数と関数を出し直す
+export { MAX_BODY_BYTES, rateLimitKey } from './request'
 
 export const DEFAULT_MODEL = '@cf/google/gemma-4-26b-a4b-it'
 export const MAX_TIME_MS = 10_000
 export const AI_TIMEOUT_MS = 3_000
 export const MAX_COMMENT_LENGTH = 80
-/** 正しい本文は 100 バイト程度。これを超えるものは読まずに断る。 */
-export const MAX_BODY_BYTES = 1_024
 /** AI_STUB="true"（開発用）のときに返す文。本物の AI は呼ばない */
 export const STUB_COMMENT = '開発用のスタブです。本物の AI は呼んでいません。'
 
 const COMMENT_PATH = '/api/comment'
 /** 日次の予算を数える Durable Object の名前。常に同じ 1 インスタンスを使う */
 export const AI_BUDGET_NAME = 'global'
-/** IPv6 はこの数の 16 ビット区切り（= /64）までを回数制限のキーにする */
-const IPV6_PREFIX_GROUPS = 4
-const IPV6_GROUPS = 8
 
 const SYSTEM_PROMPT =
   'あなたは反応速度ゲームの結果に、ひとことコメントを返すアシスタントです。日本語で1〜2文、80文字以内で、前向きに励ますコメントだけを返してください。前置き・記号・絵文字・英語は使わないでください。'
-
-/** wrangler.jsonc のバインディング。テストで差し替えやすいよう、使う部分だけを型にしている。 */
-interface RateLimiter {
-  limit(options: { key: string }): Promise<{ success: boolean }>
-}
 
 /** AiBudget（worker/ai-budget.ts）のスタブのうち、この Worker が使う部分。RPC なので戻り値は必ず Promise */
 export interface AiBudgetStub {
@@ -104,7 +109,8 @@ interface AiBudgetNamespace {
   get(id: unknown): AiBudgetStub
 }
 
-export interface Env {
+/** wrangler.jsonc のバインディングと var。/api/score の分（SCORE_LIMITER・LEADERBOARD・RANKING_ENABLED）は ScoreEnv */
+export interface Env extends ScoreEnv {
   AI: { run(model: string, input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown> }
   /** 接続元ごとの回数制限（IPv4 はアドレス、IPv6 は /64 単位） */
   COMMENT_LIMITER: RateLimiter
@@ -122,23 +128,6 @@ export interface Env {
   AI_STUB?: string
 }
 
-type ErrorCode =
-  | 'bad_request'
-  | 'forbidden'
-  | 'unsupported_media_type'
-  | 'rate_limited'
-  | 'ai_unavailable'
-  | 'method_not_allowed'
-  | 'not_found'
-
-function json(body: unknown, status: number, headers: Record<string, string> = {}): Response {
-  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } })
-}
-
-function error(code: ErrorCode, status: number, headers?: Record<string, string>): Response {
-  return json({ error: code }, status, headers)
-}
-
 /** 本文から times を取り出す。仕様どおりでなければ null。 */
 export function parseTimes(body: unknown): number[] | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
@@ -146,135 +135,6 @@ export function parseTimes(body: unknown): number[] | null {
   if (!Array.isArray(times) || times.length !== ROUNDS_PER_SET) return null
   const valid = times.every((t) => Number.isInteger(t) && t >= 0 && t <= MAX_TIME_MS)
   return valid ? (times as number[]) : null
-}
-
-/**
- * 本文を最大 MAX_BODY_BYTES バイトまで読む。超えた時点で読むのをやめて null。
- * Content-Length は申告にすぎない（無い・数でない・偽り）ので、実際に届いたバイト数で判断する。
- * 申告が上限を超えているときだけは、読まずに断る（早道）。
- */
-async function readBodyText(request: Request): Promise<string | null> {
-  const declared = Number(request.headers.get('Content-Length'))
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return null
-  if (request.body === null) return ''
-
-  const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let received = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      received += value.byteLength
-      if (received > MAX_BODY_BYTES) {
-        await reader.cancel().catch(() => {})
-        return null
-      }
-      chunks.push(value)
-    }
-  } catch {
-    // 送信元が途中で切ったなど。読めなかった本文は不正として扱う
-    return null
-  }
-
-  const bytes = new Uint8Array(received)
-  chunks.reduce((offset, chunk) => {
-    bytes.set(chunk, offset)
-    return offset + chunk.byteLength
-  }, 0)
-  return new TextDecoder().decode(bytes)
-}
-
-async function readTimes(request: Request): Promise<number[] | null> {
-  const text = await readBodyText(request)
-  if (text === null) return null
-  try {
-    return parseTimes(JSON.parse(text))
-  } catch {
-    return null
-  }
-}
-
-/** ブラウザは POST に必ず Origin を付ける。同一オリジン以外（欠落・null を含む）は断る */
-function isSameOrigin(request: Request): boolean {
-  return request.headers.get('Origin') === new URL(request.url).origin
-}
-
-/**
- * application/json だけを受け付ける。他サイトの no-cors リクエストは text/plain などしか送れず、
- * application/json にすると CORS の事前確認が要る。この Worker は事前確認に応じないので、他サイトからは通らない。
- */
-function isJsonContentType(request: Request): boolean {
-  const mediaType = (request.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase()
-  return mediaType === 'application/json'
-}
-
-/** 点区切りの IPv4 を 4 つの数に分ける。0〜255 の 10 進数（先頭 0 なし）が 4 つでなければ null */
-function parseIpv4(address: string): number[] | null {
-  const octets = address.split('.')
-  if (octets.length !== 4 || !octets.every((o) => /^(0|[1-9]\d{0,2})$/.test(o))) return null
-  const values = octets.map(Number)
-  return values.every((v) => v <= 255) ? values : null
-}
-
-/** 末尾が IPv4 表記なら 2 個の 16 ビット区切りに置き換えた新しい配列を返す。IPv4 表記が崩れていれば null */
-function expandIpv4Tail(groups: readonly string[]): string[] | null {
-  const last = groups.at(-1)
-  if (last === undefined || !last.includes('.')) return [...groups]
-  const ipv4 = parseIpv4(last)
-  if (ipv4 === null) return null
-  const [a, b, c, d] = ipv4 as [number, number, number, number]
-  return [...groups.slice(0, -1), ((a << 8) | b).toString(16), ((c << 8) | d).toString(16)]
-}
-
-/** IPv6 を 8 個の 16 ビットの数に展開する。末尾の IPv4 表記（::ffff:192.0.2.1 など）は 2 区切りに直す。形が崩れていれば null */
-function expandIpv6(address: string): number[] | null {
-  const halves = address.split('::')
-  if (halves.length > 2) return null
-  const toGroups = (part: string | undefined): string[] => (part ? part.split(':') : [])
-  // IPv4 表記はアドレスの最後にだけ書ける（:: があればその後ろ、無ければ全体の最後）
-  const head = halves.length === 1 ? expandIpv4Tail(toGroups(halves[0])) : toGroups(halves[0])
-  const tail = expandIpv4Tail(toGroups(halves[1]))
-  if (head === null || tail === null) return null
-  const written = head.length + tail.length
-  if (halves.length === 1 ? written !== IPV6_GROUPS : written >= IPV6_GROUPS) return null
-  const groups = [...head, ...Array<string>(IPV6_GROUPS - written).fill('0'), ...tail]
-  return groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g)) ? groups.map((g) => parseInt(g, 16)) : null
-}
-
-/** IPv4-mapped（::ffff:0:0/96）なら中の IPv4 アドレスを返す。違えば null */
-function mappedIpv4(groups: readonly number[]): string | null {
-  const isMapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff
-  if (!isMapped) return null
-  const [high, low] = [groups[6]!, groups[7]!]
-  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.')
-}
-
-/**
- * 回数制限・接続元ごとの日次上限のキー。IPv4 はアドレスそのもの、IPv6 は /64 の接頭辞。
- * IPv6 では 1 契約に /64 以上が割り当てられることが多く、その中でアドレスを替えれば制限をすり抜けられるため。
- * IPv4-mapped（::ffff:a.b.c.d、::ffff:XXXX:XXXX）は IPv4 の利用者なので、中の IPv4 アドレスをキーにする
- * （/64 にすると、その形で届く IPv4 の利用者全員が 1 つのキーを共有してしまう）。
- */
-export function rateLimitKey(ip: string): string {
-  if (!ip.includes(':')) return ip
-  const groups = expandIpv6(ip.split('%')[0]!)
-  if (groups === null) return ip
-  const ipv4 = mappedIpv4(groups)
-  if (ipv4 !== null) return ipv4
-  const prefix = groups.slice(0, IPV6_PREFIX_GROUPS).map((g) => g.toString(16))
-  return `${prefix.join(':')}::/64`
-}
-
-/** 回数制限を確かめる。通せるなら null、断るなら応答を返す */
-async function checkLimit(limiter: RateLimiter, key: string, label: string): Promise<Response | null> {
-  try {
-    const { success } = await limiter.limit({ key })
-    return success ? null : error('rate_limited', 429)
-  } catch (err) {
-    console.error(`comment: ${label} rate limiter failed:`, errorName(err))
-    return error('ai_unavailable', 502)
-  }
 }
 
 /**
@@ -355,27 +215,22 @@ async function generateComment(env: Env, times: readonly number[]): Promise<stri
   return extractComment(output)
 }
 
-function errorName(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
-
 async function handleComment(request: Request, env: Env): Promise<Response> {
-  if (request.method !== 'POST') return error('method_not_allowed', 405, { Allow: 'POST' })
-  if (!isSameOrigin(request)) return error('forbidden', 403)
-  if (!isJsonContentType(request)) return error('unsupported_media_type', 415)
+  const rejected = checkRequestHeaders(request)
+  if (rejected !== null) return rejected
 
-  const times = await readTimes(request)
+  const times = parseTimes(await readJsonBody(request))
   if (times === null) return error('bad_request', 400)
 
   // 止めているときは回数制限を数えず、AI も呼ばない。画面側は 204 を「コメントなし」として扱う
-  if (env.AI_ENABLED !== 'true') return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
+  if (env.AI_ENABLED !== 'true') return noContent()
 
   // Cloudflare 経由なら必ず付く。無いものを 1 つの共通キーで数えると、全員の枠を 1 人で使えてしまうので断る
-  const ip = request.headers.get('CF-Connecting-IP')?.trim()
-  if (!ip) return error('bad_request', 400)
-  const clientKey = rateLimitKey(ip)
+  const clientKey = clientKeyOf(request)
+  if (clientKey === null) return error('bad_request', 400)
   const limited =
-    (await checkLimit(env.COMMENT_LIMITER, clientKey, 'per-IP')) ?? (await checkBudget(env, clientKey))
+    (await checkLimit(env.COMMENT_LIMITER, clientKey, 'comment', 'ai_unavailable')) ??
+    (await checkBudget(env, clientKey))
   if (limited !== null) return limited
 
   // AI の呼び出しが失敗しても（502）、使った 1 回分は予算に返さない。
@@ -399,6 +254,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url)
     if (pathname === COMMENT_PATH) return handleComment(request, env)
+    if (pathname === SCORE_PATH) return handleScore(request, env)
     if (pathname.startsWith('/api/')) return error('not_found', 404)
     return env.ASSETS.fetch(request)
   },
