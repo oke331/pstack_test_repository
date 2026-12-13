@@ -100,7 +100,7 @@ v2/
 | `src/ranking.ts` | 【任意】全体順位の純粋関数。画面と Worker が共有する | `MIN_PLAUSIBLE_MS`、`MAX_PLAUSIBLE_MS`、`RankResult`、`isPlausibleTime`、`isPlausibleSet`、`isRankResult`、`topPercent` | 12章 |
 | `src/api/score.ts`・`src/hooks/useRanking.ts`・`src/components/Ranking.tsx` | 【任意】画面側の送信、状態、表示（`useOncePerSet` を AI コメントと共有） | `submitScore`、`SCORE_TIMEOUT_MS`、`useRanking`、`RankingState`、`Ranking`、`formatRanking`、`RANKING_LOADING_TEXT` | 12.1 |
 | `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.consume()`（`'ok' \| 'client' \| 'global'` を返す）、`AiBudget.tryConsume()`（旧版向け。boolean。消してよいのは、すべての Worker が `consume` を呼ぶ版になり、その後 1 回リリースして旧版の Worker と Durable Object が残っていないとき。Worker 側の `consumeBudget` の回し先も同時に消す） | 9章 |
-| `worker/budget-cache.ts` | 【任意】全体の上限切れを isolate のメモリに短い間（60 秒、同じ UTC の日のうち）だけ覚える。AI コメントと全体順位で別々に覚える | `GLOBAL_EXHAUSTED_TTL_MS`、`createExhaustionCache`、`ExhaustionCache`、`rankingBudgetCache`、`isBudgetExhausted`、`markBudgetExhausted`、`resetBudgetCacheForTesting`（テスト用） | 9章, 12章 |
+| `worker/budget-cache.ts` | 【任意】上限切れを isolate のメモリに短い間（60 秒、同じ UTC の日のうち）だけ覚える。AI コメントと全体順位で別々に覚える。全体順位は接続元ごとの上限切れも覚える（最大 1,000 件） | `GLOBAL_EXHAUSTED_TTL_MS`、`createExhaustionCache`、`ExhaustionCache`、`rankingBudgetCache`、`CLIENT_EXHAUSTED_MAX_ENTRIES`、`createClientExhaustionCache`、`ClientExhaustionCache`、`rankingClientCache`、`isBudgetExhausted`、`markBudgetExhausted`、`resetBudgetCacheForTesting`（テスト用） | 9章, 12章 |
 | `worker/budget.ts` | 【任意】日次予算・1 日の上限の計算（純粋関数） | `DEFAULT_AI_DAILY_LIMIT`、`DEFAULT_AI_DAILY_LIMIT_PER_CLIENT`、`DEFAULT_RANKING_DAILY_LIMIT`、`DEFAULT_RANKING_DAILY_LIMIT_PER_CLIENT`、`parseDailyLimit`、`parseClientDailyLimit`、`parseRankingDailyLimit`、`parseRankingClientDailyLimit`、`utcDay`、`judgeUsage`、`BudgetResult`、`isValidClientKey` | 9章, 12章 |
 
 - 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
@@ -170,7 +170,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
 | Dependabot | `.github/dependabot.yml` に npm（ディレクトリ `/v2`）と github-actions（ディレクトリ `/`）、weekly。`@cloudflare/vite-plugin` のメジャー更新は除外する（2.x は `wrangler.jsonc` を読まないため） |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
-| 全体順位の回数制限 | `worker/score.ts` で `ratelimits` バインディング `SCORE_LIMITER` を使い、接続元ごとに 60 秒あたり 5 回（キーは AI コメントと同じ）。加えて `Leaderboard` が 1 日（UTC）の上限を数える（全体 `RANKING_DAILY_LIMIT` 既定 5000、接続元ごと `RANKING_DAILY_LIMIT_PER_CLIENT` 既定 30。`"0"` なら受け付けない）。全体の上限切れは isolate のメモリに 60 秒覚える（AI コメントとは別）。止める手段は var `RANKING_ENABLED`（`"true"` 以外なら 204）。誰でも範囲内の偽の記録を送れることは受け入れている（仕様 12章「悪用について」）。汚れたときの作り直しは 6.1.3 |
+| 全体順位の回数制限 | `worker/score.ts` で `ratelimits` バインディング `SCORE_LIMITER` を使い、接続元ごとに 60 秒あたり 5 回（キーは AI コメントと同じ）。加えて `Leaderboard` が 1 日（UTC）の上限を数える（全体 `RANKING_DAILY_LIMIT` 既定 5000、接続元ごと `RANKING_DAILY_LIMIT_PER_CLIENT` 既定 30。`"0"` なら受け付けない）。全体の上限切れと、接続元ごとの上限切れ（接続元のキーごと、最大 1,000 件）は isolate のメモリに 60 秒覚える（AI コメントとは別）。止める手段は var `RANKING_ENABLED`（`"true"` 以外なら 204）。誰でも範囲内の偽の記録を送れることは受け入れている（仕様 12章「悪用について」）。汚れたときの作り直しは 6.1.3 |
 | AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。どちらも `"0"` なら AI を呼ばない。全体の予算切れは isolate のメモリに 60 秒（`GLOBAL_EXHAUSTED_TTL_MS`、同じ UTC の日のうち）だけ覚え、その間は Durable Object を呼ばずに 429。AI を止める主な手段は var `AI_ENABLED`（`"true"` 以外なら 204）。`npm run dev` は既定でスタブ（`AI_STUB`、仕様 10章） |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
@@ -198,7 +198,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | 4 | `npx wrangler versions deploy` で、3 の版を本番に出す | 本番の URL で V-1〜V-9 が通る |
 | 5 | 問題があれば `npx wrangler versions deploy` で前の版に戻す | 本番が前の版に戻る |
 
-例外: Worker がまだ無いとき（初回）は `versions upload` が使えない（「Worker がまだ存在しない」で止まる）。Durable Object の migrations を含む版も `versions upload` では出せない。**全体順位を入れる版は migration `v2`（`Leaderboard`）を含むので、この例外に当たる。手順 3〜4 の代わりに `npx wrangler deploy` で出す**（出す前に `npx wrangler deploy --dry-run` でバインディングを確かめる）。この 2 つは手順 3〜4 の代わりに `npx wrangler deploy` で出し、出した直後に本番の URL で E2E（`/api/comment` は差し替え）を通す。初回の公開（2026-12-12）はこの方法で行い、本番 URL で E2E 76 件通過・5 件スキップを確かめた。
+例外: Worker がまだ無いとき（初回）は `versions upload` が使えない（「Worker がまだ存在しない」で止まる）。Durable Object の migrations を含む版も `versions upload` では出せない（**全体順位を入れる版は migration `v2`（`Leaderboard`）を含むので、こちらに当たる**）。この 2 つは手順 3〜4 の代わりに `npx wrangler deploy` で出す。出す前に `npx wrangler deploy --dry-run` でバインディングを確かめ、出した直後に本番の URL で E2E（`/api/comment` は差し替え）を通す。初回の公開（2026-12-12）はこの方法で行い、本番 URL で E2E 76 件通過・5 件スキップを確かめた。
 
 #### 6.1.2 Workers Builds への移行
 
@@ -217,11 +217,12 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 |---|---|---|
 | 1 | すぐ止めたいときは、var `RANKING_ENABLED` を `"false"` にして公開する（6.1.1）。画面に順位が出なくなる | `/api/score` が 204 を返す |
 | 2 | feature ブランチで `worker/score.ts` の `LEADERBOARD_NAME` を新しい名前に変える（例: `'global'` → `'global-2026-12-20'`）。名前を固定している `tests/score.test.ts` の期待値も同じに直す | `npm test` が通る |
-| 3 | PR → マージ → 公開する（6.1.1。migrations は変えないので `versions upload` で出せる）。止めていたなら同時に `RANKING_ENABLED` を `"true"` に戻す | 本番で 1 セット遊び、「全体順位 1 位（最初の記録です）」が出る |
+| 3 | PR → マージ → 公開する（6.1.1。migrations は変えないので `versions upload` で出せる）。**本番に出すのは UTC 0 時（日本時間 9 時）の近くにする**。日の途中で切り替えると、新しいインスタンスは 1 日の上限（全体・接続元ごと）を 0 から数えるので、その日だけ上限が実質 2 倍になる。止めていたなら同時に `RANKING_ENABLED` を `"true"` に戻す | 本番で 1 セット遊び、「全体順位 1 位（最初の記録です）」が出る |
 
 - `idFromName` に別の名前を渡すと、別の空のインスタンスになる。表（3 つ）も送信回数もそこで最初から数え直す。
 - 前のインスタンスと記録は残るが、どこからも呼ばれない（Durable Object は Worker の中からしか呼べない）。戻すときは `LEADERBOARD_NAME` を前の名前にして公開する。
 - 名前を変えても、`wrangler.jsonc` の `migrations` は変えない（クラスは同じ `Leaderboard` のまま）。
+- 前のインスタンスの `submissions_by_client` には、IP から作る接続元のキー（IPv4 はアドレス、IPv6 は /64）と、最後に送られた日の回数が残る（前日までの行は送信を受けたときにしか消えないため。仕様 12章「保存の形」）。記録とも時刻とも結び付かないので、既定ではこれを受け入れる。消したいときは、切り替えた次の日（UTC）以降に、短い間だけ `LEADERBOARD_NAME` を前の名前に戻して公開し、自分の端末で 1 セット遊ぶ。その送信が前日までの行を消し、残るのは自分の接続元の 1 行だけになる（そのセットは前の集計に 1 つ足される）。確かめたら新しい名前に戻して公開する。
 
 ## 7. テスト
 

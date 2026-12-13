@@ -3,7 +3,7 @@ import { MAX_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS } from '../src/ranking'
 import { Leaderboard as LeaderboardClass } from '../worker/leaderboard'
 import worker, { Leaderboard, MAX_BODY_BYTES, type Env } from '../worker/index'
 import { LEADERBOARD_NAME, type LeaderboardStub } from '../worker/score'
-import { GLOBAL_EXHAUSTED_TTL_MS, rankingBudgetCache } from '../worker/budget-cache'
+import { CLIENT_EXHAUSTED_MAX_ENTRIES, GLOBAL_EXHAUSTED_TTL_MS, rankingBudgetCache, rankingClientCache } from '../worker/budget-cache'
 
 const TIMES = [312, 287, 265, 251, 240] // 平均 271
 const ORIGIN = 'https://example.test'
@@ -59,6 +59,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   // 「その日の全体の上限切れ」は isolate のメモリに残るので、テストごとに忘れさせる
   rankingBudgetCache.reset()
+  rankingClientCache.reset()
 })
 
 afterEach(() => {
@@ -292,14 +293,72 @@ describe('POST /api/score: Durable Object（LEADERBOARD）の失敗', () => {
 })
 
 describe('POST /api/score: 1 日（UTC）の上限（Leaderboard が数える）', () => {
-  it('接続元ごとの上限（client）なら 429 で、覚えない（次の送信も Durable Object に聞く）', async () => {
-    const { env, submit } = makeEnv()
+  it(`接続元ごとの上限（client）なら 429 で、${GLOBAL_EXHAUSTED_TTL_MS / 1000} 秒はその接続元の送信を Durable Object に聞かずに 429`, async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-13T10:00:00Z') })
+    const { env, submit, scoreLimit } = makeEnv()
     submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
     const res = await call(post({ times: TIMES }), env)
     expect(res.status).toBe(429)
     expect(res.json).toEqual({ error: 'rate_limited' })
+    const again = await call(post({ times: TIMES }), env)
+    expect(again.status).toBe(429)
+    expect(again.json).toEqual({ error: 'rate_limited' })
+    expect(submit).toHaveBeenCalledTimes(1)
+    // 回数制限は覚えている間も数える（上限の確認より前）
+    expect(scoreLimit).toHaveBeenCalledTimes(2)
+  })
+
+  it('接続元ごとの上限切れを覚えていても、ほかの接続元は Durable Object に聞く', async () => {
+    const { env, submit } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
+    await call(post({ times: TIMES }), env)
+    const other = await call(post({ times: TIMES }, { 'CF-Connecting-IP': '198.51.100.9' }), env)
+    expect(other.status).toBe(200)
+    expect(submit).toHaveBeenCalledTimes(2)
+    expect(submit).toHaveBeenLastCalledWith(271, '198.51.100.9')
+  })
+
+  it('接続元ごとの記憶は IPv6 の /64 単位（同じ /64 の別アドレスも聞かずに 429）', async () => {
+    const { env, submit } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
+    await call(post({ times: TIMES }, { 'CF-Connecting-IP': '2001:db8:1:2::1' }), env)
+    expect((await call(post({ times: TIMES }, { 'CF-Connecting-IP': '2001:db8:1:2::ffff' }), env)).status).toBe(429)
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('接続元ごとの上限切れは、TTL を過ぎたら Durable Object に聞き直す', async () => {
+    const start = Date.parse('2026-12-13T10:00:00Z')
+    vi.useFakeTimers({ now: start })
+    const { env, submit } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
+    await call(post({ times: TIMES }), env)
+    vi.setSystemTime(start + GLOBAL_EXHAUSTED_TTL_MS - 1)
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+    vi.setSystemTime(start + GLOBAL_EXHAUSTED_TTL_MS)
     expect((await call(post({ times: TIMES }), env)).status).toBe(200)
     expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it('接続元ごとの上限切れは、UTC の日付が変わったら Durable Object に聞き直す', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-13T23:59:50Z') })
+    const { env, submit } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
+    await call(post({ times: TIMES }), env)
+    vi.setSystemTime(new Date('2026-12-14T00:00:01Z'))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it(`接続元ごとの記憶は ${CLIENT_EXHAUSTED_MAX_ENTRIES} 件を超えない（多くの接続元が断られても増え続けない）`, async () => {
+    const { env, submit } = makeEnv()
+    submit.mockResolvedValue({ ok: false, reason: 'client' })
+    const count = CLIENT_EXHAUSTED_MAX_ENTRIES + 5
+    for (let index = 0; index < count; index += 1) {
+      const ip = `10.${Math.floor(index / 65_536)}.${Math.floor(index / 256) % 256}.${index % 256}`
+      await call(post({ times: TIMES }, { 'CF-Connecting-IP': ip }), env)
+    }
+    expect(submit).toHaveBeenCalledTimes(count)
+    expect(rankingClientCache.size()).toBe(CLIENT_EXHAUSTED_MAX_ENTRIES)
   })
 
   it(`全体の上限（global）なら 429 で、${GLOBAL_EXHAUSTED_TTL_MS / 1000} 秒・同じ UTC の日のうちは Durable Object を呼ばずに 429`, async () => {

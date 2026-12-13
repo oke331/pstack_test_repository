@@ -5,9 +5,14 @@
 // 保存する表は利用者の承認済みの 3 つだけ（形を変えるときは承認を取る。テストが形を固定している）:
 // - score_counts(score_ms, count): 平均（整数 ms）ごとのセット数。順位の正本
 // - submissions_total(day, count): 今日（UTC）受け付けた回数（全体）。全体の 1 日の上限に使う
-// - submissions_by_client(day, client, count): 今日受け付けた回数（接続元ごと）。client は回数制限と同じキー
-//   （IPv4 はアドレス、IPv6 は /64、IPv4-mapped は中の IPv4）。当日分だけを持ち、日付が変わった最初の送信で前日までの行を消す
+// - submissions_by_client(day, client, count): 今日受け付けた回数（接続元ごと）。client は回数制限と同じ、IP から作るキー
+//   （IPv4 はアドレスそのもの、IPv6 は /64 の部分、IPv4-mapped は中の IPv4）
 // 名前・時刻・1 セットごとの行は持たない。
+//
+// 送信回数の 2 つの表の前日までの行は、UTC で次の日以降の最初の submit が消す（上限で断るときも消す）。
+// alarm は使わないので、submit が届かない間（RANKING_ENABLED が "true" 以外、上限が "0" で Worker が断る、誰も遊ばない）は、
+// IP から作るキーとその日の回数が次の submit まで残る。LEADERBOARD_NAME を切り替えると、前のインスタンスには
+// submit が届かなくなり、その行は残り続ける（消し方は 03_STRUCTURE.md 6.1.3）。
 //
 // 順位は毎回 score_counts を全部読まずに出す（読む行の数だけ Durable Object の無料枠を使い、アカウントで共有しているため）。
 // 起動時に score_counts を 1 回だけ読み、平均ごとの数を Fenwick tree（worker/fenwick.ts）としてメモリに持つ。

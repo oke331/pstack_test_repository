@@ -6,16 +6,20 @@ import {
   parseRankingDailyLimit,
 } from '../worker/budget'
 import {
+  CLIENT_EXHAUSTED_MAX_ENTRIES,
+  createClientExhaustionCache,
   GLOBAL_EXHAUSTED_TTL_MS,
   isBudgetExhausted,
   markBudgetExhausted,
   rankingBudgetCache,
+  rankingClientCache,
   resetBudgetCacheForTesting,
 } from '../worker/budget-cache'
 
 afterEach(() => {
   resetBudgetCacheForTesting()
   rankingBudgetCache.reset()
+  rankingClientCache.reset()
 })
 
 describe('全体順位の 1 日の上限（RANKING_DAILY_LIMIT・RANKING_DAILY_LIMIT_PER_CLIENT）', () => {
@@ -60,5 +64,95 @@ describe('全体の上限切れの記憶: 全体順位と AI コメントは別�
     expect(rankingBudgetCache.isExhausted(DAY, NOW + GLOBAL_EXHAUSTED_TTL_MS)).toBe(false)
     expect(rankingBudgetCache.isExhausted('2026-12-14', NOW + 1)).toBe(false)
     expect(rankingBudgetCache.isExhausted(DAY, NOW - 1)).toBe(false)
+  })
+})
+
+describe('接続元ごとの上限切れの記憶（createClientExhaustionCache）', () => {
+  const DAY = '2026-12-13'
+  const NEXT_DAY = '2026-12-14'
+  const NOW = Date.parse('2026-12-13T10:00:00Z')
+
+  it(`既定は ${GLOBAL_EXHAUSTED_TTL_MS / 1000} 秒・${CLIENT_EXHAUSTED_MAX_ENTRIES} 件まで覚える`, () => {
+    expect(CLIENT_EXHAUSTED_MAX_ENTRIES).toBe(1000)
+    const cache = createClientExhaustionCache()
+    cache.mark(DAY, 'a', NOW)
+    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS - 1)).toBe(true)
+    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS)).toBe(false)
+  })
+
+  it('覚えた接続元だけが上限切れで、ほかの接続元は上限切れにならない', () => {
+    const cache = createClientExhaustionCache()
+    cache.mark(DAY, 'a', NOW)
+    expect(cache.isExhausted(DAY, 'a', NOW + 1)).toBe(true)
+    expect(cache.isExhausted(DAY, 'b', NOW + 1)).toBe(false)
+  })
+
+  it('TTL を過ぎた記憶は使わず、消す', () => {
+    const cache = createClientExhaustionCache()
+    cache.mark(DAY, 'a', NOW)
+    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS)).toBe(false)
+    expect(cache.size()).toBe(0)
+  })
+
+  it('UTC の日付が変わったら、前の日の記憶をすべて忘れる', () => {
+    const cache = createClientExhaustionCache()
+    cache.mark(DAY, 'a', NOW)
+    cache.mark(DAY, 'b', NOW)
+    expect(cache.isExhausted(NEXT_DAY, 'a', NOW + 1)).toBe(false)
+    expect(cache.size()).toBe(0)
+
+    cache.mark(DAY, 'a', NOW)
+    cache.mark(NEXT_DAY, 'c', NOW + 1)
+    expect(cache.size()).toBe(1)
+    expect(cache.isExhausted(NEXT_DAY, 'c', NOW + 2)).toBe(true)
+  })
+
+  it('時計が戻ったら、記憶をすべて忘れる', () => {
+    const cache = createClientExhaustionCache()
+    cache.mark(DAY, 'a', NOW)
+    cache.mark(DAY, 'b', NOW + 10)
+    expect(cache.isExhausted(DAY, 'a', NOW + 5)).toBe(false)
+    expect(cache.size()).toBe(0)
+
+    cache.mark(DAY, 'a', NOW + 10)
+    cache.mark(DAY, 'b', NOW)
+    expect(cache.isExhausted(DAY, 'a', NOW + 1)).toBe(false)
+    expect(cache.isExhausted(DAY, 'b', NOW + 1)).toBe(true)
+  })
+
+  it('件数の上限を超えたら、いちばん古い記憶から捨てる（件数は上限を超えない）', () => {
+    const cache = createClientExhaustionCache(3)
+    for (const [index, key] of ['a', 'b', 'c', 'd'].entries()) cache.mark(DAY, key, NOW + index)
+    expect(cache.size()).toBe(3)
+    expect(cache.isExhausted(DAY, 'a', NOW + 10)).toBe(false)
+    expect(['b', 'c', 'd'].map((key) => cache.isExhausted(DAY, key, NOW + 10))).toEqual([true, true, true])
+  })
+
+  it('同じ接続元を覚え直すと新しい記憶になり、捨てる順番も後ろに回る', () => {
+    const cache = createClientExhaustionCache(2)
+    cache.mark(DAY, 'a', NOW)
+    cache.mark(DAY, 'b', NOW + 1)
+    cache.mark(DAY, 'a', NOW + 2)
+    cache.mark(DAY, 'c', NOW + 3)
+    expect(cache.size()).toBe(2)
+    expect(cache.isExhausted(DAY, 'b', NOW + 4)).toBe(false)
+    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS + 1)).toBe(true)
+  })
+
+  it('たくさんの接続元を覚えても、既定の上限の件数を超えない', () => {
+    const cache = createClientExhaustionCache()
+    for (let index = 0; index < CLIENT_EXHAUSTED_MAX_ENTRIES * 3; index += 1) cache.mark(DAY, `client-${index}`, NOW)
+    expect(cache.size()).toBe(CLIENT_EXHAUSTED_MAX_ENTRIES)
+  })
+
+  it.each([0, -1, 1.5, Number.NaN])('件数の上限 %s は受け付けない（RangeError）', (maxEntries) => {
+    expect(() => createClientExhaustionCache(maxEntries)).toThrow(RangeError)
+  })
+
+  it('reset で全部忘れる。全体順位の接続元の記憶は、全体の上限切れの記憶とは別', () => {
+    rankingClientCache.mark(DAY, 'a', NOW)
+    expect(rankingBudgetCache.isExhausted(DAY, NOW + 1)).toBe(false)
+    rankingClientCache.reset()
+    expect(rankingClientCache.size()).toBe(0)
   })
 })

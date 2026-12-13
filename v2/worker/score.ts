@@ -1,18 +1,21 @@
 // POST /api/score: 終わったセットを全体の集計に 1 つ足し、その順位と全セット数を返す。仕様は 02_SPECIFICATION.md 12章。
-// 名前・IP・時刻は保存しない（接続元 IP は回数制限のキーにだけ使う）。保存の形は worker/leaderboard.ts。
+// 名前・時刻は保存しない。接続元 IP から作るキー（IPv4 はアドレス、IPv6 は /64）は、回数制限と 1 日の上限に使い、
+// Durable Object がその日の送信回数と一緒に持つ（いつ消えるかは worker/leaderboard.ts の冒頭）。
 //
 // 検査の順番は /api/comment と同じ考え方（安いもの・数えないものが先）:
 //   メソッド（405）→ Origin（403）→ Content-Type（415）→ 本文の大きさ・JSON・形と範囲（400）→ 停止スイッチ（204）
 //   → 接続元 IP（CF-Connecting-IP、無ければ 400）→ IP ごとの回数制限（429、確認の失敗は 502）
-//   → 1 日の上限（"0" なら・全体の上限切れを覚えている間は Durable Object を呼ばずに 429）
+//   → 1 日の上限（"0" なら・全体かこの接続元の上限切れを覚えている間は Durable Object を呼ばずに 429）
 //   → Durable Object（上限の確認と記録を 1 つのトランザクションで。上限なら 429、失敗は 502）
 // 停止スイッチを回数制限より前に置くのは、止めている間に枠を消費させないため。
 //
 // 1 日の上限は全体（RANKING_DAILY_LIMIT、既定 5000）と接続元ごと（RANKING_DAILY_LIMIT_PER_CLIENT、既定 30）。
 // ratelimits は拠点ごとに数えるので全体の上限にならない。Durable Object の無料枠はアカウントで共有していて、
 // 使い切ると AI コメントの日次予算（AiBudget）も止まるため、受け付ける回数そのものに天井を付ける。
-// 全体の上限切れ（'global'）は AI コメントと同じく isolate のメモリに 60 秒だけ覚える（worker/budget-cache.ts の
-// rankingBudgetCache。AI コメントの記憶とは別）。
+// 上限切れは AI コメントと同じく isolate のメモリに 60 秒だけ覚え、その間は Durable Object を呼ばずに 429 を返す
+// （worker/budget-cache.ts。AI コメントの記憶とは別）。全体（'global'）は rankingBudgetCache、
+// 接続元ごと（'client'）は rankingClientCache に接続元のキーで覚える（最大 1,000 件、古いものから捨てる）。
+// 断られた接続元が送り続けても、Durable Object の要求（AI コメントと共有の無料枠）を使わせないため。
 //
 // 平均は送られた値を使わず、times から Worker が計算する（画面と同じ summarize の四捨五入）。
 // 各回は MIN_PLAUSIBLE_MS〜MAX_PLAUSIBLE_MS の整数に限る（src/ranking.ts。人の反応の限界の外の値で集計を汚さない）。
@@ -25,7 +28,7 @@
 import { summarize } from '../src/logic'
 import { isPlausibleSet, isRankResult } from '../src/ranking'
 import { parseRankingClientDailyLimit, parseRankingDailyLimit, utcDay } from './budget'
-import { rankingBudgetCache } from './budget-cache'
+import { rankingBudgetCache, rankingClientCache } from './budget-cache'
 import type { SubmitResult } from './leaderboard'
 import {
   checkLimit,
@@ -85,8 +88,8 @@ export function parseScoreTimes(body: unknown): readonly number[] | null {
 
 /**
  * Durable Object に 1 セット分を足して順位を受け取る。
- * 上限のどちらかが "0" なら、また全体の上限切れを覚えている間は、Durable Object を呼ばずに 429。
- * Durable Object が上限で断ったら 429（全体なら覚える）。失敗・想定外の返事なら 502（覚えない）
+ * 上限のどちらかが "0" なら、また全体かこの接続元の上限切れを覚えている間は、Durable Object を呼ばずに 429。
+ * Durable Object が上限で断ったら 429（全体か接続元かを分けて覚える）。失敗・想定外の返事なら 502（覚えない）
  */
 async function submitToLeaderboard(env: ScoreEnv, scoreMs: number, clientKey: string): Promise<Response> {
   if (parseRankingDailyLimit(env.RANKING_DAILY_LIMIT) === 0 || parseRankingClientDailyLimit(env.RANKING_DAILY_LIMIT_PER_CLIENT) === 0) {
@@ -94,7 +97,9 @@ async function submitToLeaderboard(env: ScoreEnv, scoreMs: number, clientKey: st
   }
   const nowMs = Date.now()
   const today = utcDay(new Date(nowMs))
-  if (rankingBudgetCache.isExhausted(today, nowMs)) return error('rate_limited', 429)
+  if (rankingBudgetCache.isExhausted(today, nowMs) || rankingClientCache.isExhausted(today, clientKey, nowMs)) {
+    return error('rate_limited', 429)
+  }
   try {
     const leaderboard = env.LEADERBOARD
     const result: unknown = await leaderboard.get(leaderboard.idFromName(LEADERBOARD_NAME)).submit(scoreMs, clientKey)
@@ -104,6 +109,7 @@ async function submitToLeaderboard(env: ScoreEnv, scoreMs: number, clientKey: st
     }
     if (!result.ok) {
       if (result.reason === 'global') rankingBudgetCache.mark(today, nowMs)
+      else rankingClientCache.mark(today, clientKey, nowMs)
       return error('rate_limited', 429)
     }
     return json({ rank: result.rank, total: result.total }, 200)

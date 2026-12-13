@@ -186,6 +186,19 @@ describe('Leaderboard.submit: 1 日（UTC）の上限', () => {
     expect(scores()).toHaveLength(2)
   })
 
+  it('次の日以降の最初の送信は、上限で断っても前の日の行（IP から作る接続元のキーを含む）を消す', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-13T12:00:00Z') })
+    const { leaderboard, storage, rows } = makeLeaderboard({ RANKING_DAILY_LIMIT: '100', RANKING_DAILY_LIMIT_PER_CLIENT: '1' })
+    await leaderboard.submit(200, 'a')
+    vi.setSystemTime(new Date('2026-12-15T12:00:00Z'))
+    // 次に届くまでは前の日の行が残る（送信が届かない間は消す機会が無い）
+    expect(rows('submissions_by_client')).toEqual([{ day: '2026-12-13', client: 'a', count: 1 }])
+    const refused = makeLeaderboard({ RANKING_DAILY_LIMIT: '0' }, storage)
+    expect(await refused.leaderboard.submit(200, 'b')).toEqual({ ok: false, reason: 'global' })
+    expect(rows('submissions_total')).toEqual([])
+    expect(rows('submissions_by_client')).toEqual([])
+  })
+
   it.each([[''], ['x'.repeat(MAX_CLIENT_KEY_LENGTH + 1)], [undefined], [null], [42]])(
     '不正な接続元のキー %j は client として断り、何も保存しない',
     async (key) => {
@@ -198,7 +211,7 @@ describe('Leaderboard.submit: 1 日（UTC）の上限', () => {
 })
 
 describe('Leaderboard: 保存する表の形', () => {
-  it('承認済みの 3 つの表だけを持つ（名前・IP そのもの・時刻・1 セットごとの行は持たない）', () => {
+  it('承認済みの 3 つの表だけを持つ（名前・時刻・1 セットごとの行は持たない。IP から作るキーは submissions_by_client にだけ持つ）', () => {
     const { storage } = makeLeaderboard()
     const tables = storage.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
     expect(tables.map((t) => t.name)).toEqual(['score_counts', 'submissions_by_client', 'submissions_total'])
