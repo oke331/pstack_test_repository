@@ -21,6 +21,17 @@ describe('SYSTEM_PROMPT', () => {
     expect(SYSTEM_PROMPT).toContain('3行')
   })
 
+  it('ms は小さいほど速いことと、改善を「縮める」向きで書き「引き上げる」などを使わないことを求める', () => {
+    expect(SYSTEM_PROMPT).toMatch(/小さいほど速い/)
+    expect(SYSTEM_PROMPT).toMatch(/縮める/)
+    for (const word of ['引き上げる', '上げる', '伸ばす', '高める']) expect(SYSTEM_PROMPT).toContain(`「${word}」`)
+  })
+
+  it('次の目標の例は、平均を「縮めて」最速に近づける向きで渡す', () => {
+    const guide = buildUserPrompt(analyzeSet([300, 310, 290, 305, 295]))
+    expect(guide).toMatch(/平均 \d+ ms を縮めて最速 \d+ ms に近づける/)
+  })
+
   it('実際の数字（何回目・何 ms）を入れること、記号・絵文字・英語を使わないことを求める', () => {
     expect(SYSTEM_PROMPT).toMatch(/何回目/)
     expect(SYSTEM_PROMPT).toMatch(/ms/)
@@ -126,7 +137,7 @@ describe('buildUserPrompt', () => {
     const prompt = buildUserPrompt(analyzeSet([210, 205, 215, 208, 212]))
     expect(prompt).toContain(`最速と最遅の差 10 ms は ${STEADY_SPREAD_MS} ms 未満`)
     expect(prompt).toContain('乱れや遅れとして書かず')
-    expect(prompt).toContain('平均 210 ms を最速 205 ms に近づける')
+    expect(prompt).toContain('平均 210 ms を縮めて最速 205 ms に近づける')
     expect(prompt).toContain(`最速を約 ${NEXT_TARGET_STEP_MS} ms 縮めて 195 ms を目指す`)
   })
 

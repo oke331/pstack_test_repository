@@ -26,7 +26,8 @@ export const SYSTEM_PROMPT = [
   '次の一手：渡された助言を、次のセットで試す行動として書く。',
   '決まり：各行は「良い点：」「課題：」「次の一手：」で始まる1文で、それぞれ40文字前後にする。',
   '数字は渡された値だけを使い、新しく計算しない。',
-  '渡すのはこのセットの5回だけなので、「記録を更新」「自己ベスト」「前回より」のような、過去のセットや自己記録と比べる言葉は使わない。',
+  'ms は小さいほど速いので、改善は「縮める」と書き、「引き上げる」「上げる」「伸ばす」「高める」は使わない。',
+  '「記録を更新」「自己ベスト」「前回より」など過去のセットと比べる言葉は使わない。',
   '親しみやすい言葉で書くが、「素晴らしい」「その調子」「頑張りましょう」のような中身のない褒め言葉は使わない。',
   '前置き・まとめ・絵文字・英語・記号（* # - ・ など）は使わない。',
 ].join('\n')
@@ -79,7 +80,7 @@ function guideFor(features: SetFeatures): string {
   const target = Math.max(0, features.fastest - NEXT_TARGET_STEP_MS)
   return [
     `最速と最遅の差 ${features.spread} ms は ${STEADY_SPREAD_MS} ms 未満でそろっているので、差を乱れや遅れとして書かず、次の目標を課題として書く。`,
-    `目標の例: 平均 ${features.average} ms を最速 ${features.fastest} ms に近づける、または最速を約 ${NEXT_TARGET_STEP_MS} ms 縮めて ${target} ms を目指す`,
+    `目標の例: 平均 ${features.average} ms を縮めて最速 ${features.fastest} ms に近づける、または最速を約 ${NEXT_TARGET_STEP_MS} ms 縮めて ${target} ms を目指す`,
   ].join('')
 }
 
