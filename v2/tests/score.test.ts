@@ -3,6 +3,7 @@ import { MAX_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS } from '../src/ranking'
 import { Leaderboard as LeaderboardClass } from '../worker/leaderboard'
 import worker, { Leaderboard, MAX_BODY_BYTES, type Env } from '../worker/index'
 import { LEADERBOARD_NAME, type LeaderboardStub } from '../worker/score'
+import { GLOBAL_EXHAUSTED_TTL_MS, rankingBudgetCache } from '../worker/budget-cache'
 
 const TIMES = [312, 287, 265, 251, 240] // 平均 271
 const ORIGIN = 'https://example.test'
@@ -11,7 +12,7 @@ const IP = '203.0.113.7'
 const BASE_HEADERS = { 'Content-Type': 'application/json', Origin: ORIGIN, 'CF-Connecting-IP': IP }
 
 function makeEnv(overrides: Partial<Env> = {}) {
-  const submit = vi.fn<LeaderboardStub['submit']>(async () => ({ rank: 3, total: 10 }))
+  const submit = vi.fn<LeaderboardStub['submit']>(async () => ({ ok: true, rank: 3, total: 10 }))
   const idFromName = vi.fn<Env['LEADERBOARD']['idFromName']>(() => 'leaderboard-id')
   const getLeaderboard = vi.fn<Env['LEADERBOARD']['get']>(() => ({ submit }))
   const scoreLimit = vi.fn<Env['SCORE_LIMITER']['limit']>(async () => ({ success: true }))
@@ -56,10 +57,13 @@ async function call(request: Request, env: Env) {
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  // 「その日の全体の上限切れ」は isolate のメモリに残るので、テストごとに忘れさせる
+  rankingBudgetCache.reset()
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('POST /api/score: 正常系', () => {
@@ -73,7 +77,8 @@ describe('POST /api/score: 正常系', () => {
     expect(idFromName).toHaveBeenCalledWith('global')
     expect(getLeaderboard).toHaveBeenCalledWith('leaderboard-id')
     expect(submit).toHaveBeenCalledTimes(1)
-    expect(submit).toHaveBeenCalledWith(271)
+    // 平均と、回数制限と同じ接続元のキー（1 日の上限に使う）を渡す
+    expect(submit).toHaveBeenCalledWith(271, IP)
   })
 
   it.each([
@@ -82,20 +87,20 @@ describe('POST /api/score: 正常系', () => {
   ])('平均は画面と同じ四捨五入で Worker が計算する（%j → %d）', async (times, average) => {
     const { env, submit } = makeEnv()
     await call(post({ times }), env)
-    expect(submit).toHaveBeenCalledWith(average)
+    expect(submit).toHaveBeenCalledWith(average, IP)
   })
 
   it('送られた average などは使わない', async () => {
     const { env, submit } = makeEnv()
     await call(post({ times: TIMES, average: 100, rank: 1 }), env)
-    expect(submit).toHaveBeenCalledWith(271)
+    expect(submit).toHaveBeenCalledWith(271, IP)
   })
 
   it(`境界値 ${MIN_PLAUSIBLE_MS} と ${MAX_PLAUSIBLE_MS} は受け付ける`, async () => {
     const { env, submit } = makeEnv()
     const res = await call(post({ times: [MIN_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS, MAX_PLAUSIBLE_MS, MAX_PLAUSIBLE_MS, MAX_PLAUSIBLE_MS] }), env)
     expect(res.status).toBe(200)
-    expect(submit).toHaveBeenCalledWith(3040)
+    expect(submit).toHaveBeenCalledWith(3040, IP)
   })
 
   it('AI コメントの回数制限・予算・AI には触らない', async () => {
@@ -220,10 +225,11 @@ describe('POST /api/score: 接続元ごとの回数制限（SCORE_LIMITER）', (
     [IP, IP],
     ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64'],
     ['::ffff:192.0.2.1', '192.0.2.1'],
-  ])('%s はキー %s で数える（AI コメントと同じキーの決め方）', async (ip, key) => {
-    const { env, scoreLimit } = makeEnv()
+  ])('%s はキー %s で数える（AI コメントと同じキーの決め方。1 日の上限にも同じキーを渡す）', async (ip, key) => {
+    const { env, scoreLimit, submit } = makeEnv()
     await call(post({ times: TIMES }, { 'CF-Connecting-IP': ip }), env)
     expect(scoreLimit).toHaveBeenCalledWith({ key })
+    expect(submit).toHaveBeenCalledWith(271, key)
   })
 
   it('制限に当たったら 429 で、数えない', async () => {
@@ -266,7 +272,16 @@ describe('POST /api/score: Durable Object（LEADERBOARD）の失敗', () => {
     expect((await call(post({ times: TIMES }), env)).status).toBe(502)
   })
 
-  it.each([null, {}, { rank: 0, total: 1 }, { rank: 5, total: 4 }, { rank: '1', total: 1 }])(
+  it.each([
+    null,
+    {},
+    { ok: true, rank: 0, total: 1 },
+    { ok: true, rank: 5, total: 4 },
+    { ok: true, rank: '1', total: 1 },
+    { rank: 1, total: 1 },
+    { ok: false, reason: 'other' },
+    { ok: 'true', rank: 1, total: 1 },
+  ])(
     '返事の形が想定外（%j）なら 502',
     async (reply) => {
       const { env, submit } = makeEnv()
@@ -274,6 +289,69 @@ describe('POST /api/score: Durable Object（LEADERBOARD）の失敗', () => {
       expect((await call(post({ times: TIMES }), env)).status).toBe(502)
     },
   )
+})
+
+describe('POST /api/score: 1 日（UTC）の上限（Leaderboard が数える）', () => {
+  it('接続元ごとの上限（client）なら 429 で、覚えない（次の送信も Durable Object に聞く）', async () => {
+    const { env, submit } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(429)
+    expect(res.json).toEqual({ error: 'rate_limited' })
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it(`全体の上限（global）なら 429 で、${GLOBAL_EXHAUSTED_TTL_MS / 1000} 秒・同じ UTC の日のうちは Durable Object を呼ばずに 429`, async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-13T10:00:00Z') })
+    const { env, submit, scoreLimit } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'global' })
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+    expect(submit).toHaveBeenCalledTimes(1)
+    // 回数制限は覚えている間も数える（上限の確認より前）
+    expect(scoreLimit).toHaveBeenCalledTimes(2)
+
+    vi.setSystemTime(new Date(Date.parse('2026-12-13T10:00:00Z') + GLOBAL_EXHAUSTED_TTL_MS))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it('覚えている間でも、UTC の日付が変わったら Durable Object に聞く', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-13T23:59:50Z') })
+    const { env, submit } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'global' })
+    await call(post({ times: TIMES }), env)
+    vi.setSystemTime(new Date('2026-12-14T00:00:01Z'))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [{ RANKING_DAILY_LIMIT: '0' }],
+    [{ RANKING_DAILY_LIMIT_PER_CLIENT: '0' }],
+  ])('上限が "0"（%j）なら Durable Object を呼ばずに 429', async (vars) => {
+    const { env, submit } = makeEnv(vars)
+    const res = await call(post({ times: TIMES }), env)
+    expect(res.status).toBe(429)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('Durable Object の失敗は覚えない（次の送信は Durable Object に聞く）', async () => {
+    const { env, submit } = makeEnv()
+    submit.mockRejectedValueOnce(new Error('boom'))
+    expect((await call(post({ times: TIMES }), env)).status).toBe(502)
+    expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+  })
+
+  it('全体順位の上限切れを覚えても、AI コメントは止めない（別々に覚える）', async () => {
+    const { env, submit, budgetGet } = makeEnv()
+    submit.mockResolvedValueOnce({ ok: false, reason: 'global' })
+    await call(post({ times: TIMES }), env)
+    const comment = new Request(`${ORIGIN}/api/comment`, { method: 'POST', headers: BASE_HEADERS, body: JSON.stringify({ times: TIMES }) })
+    await call(comment, env)
+    expect(budgetGet).toHaveBeenCalledOnce()
+  })
 })
 
 describe('POST /api/score: 検査の順番', () => {
@@ -303,7 +381,7 @@ describe('POST /api/score: 検査の順番', () => {
     })
     submit.mockImplementation(async () => {
       order.push('submit')
-      return { rank: 1, total: 1 }
+      return { ok: true, rank: 1, total: 1 }
     })
     await call(post({ times: TIMES }), env)
     expect(order).toEqual(['limit', 'submit'])

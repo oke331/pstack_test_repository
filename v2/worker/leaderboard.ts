@@ -1,49 +1,112 @@
 // 全体順位を数える Durable Object。仕様は 02_SPECIFICATION.md 12 章。
-// Worker は idFromName("global") で常に同じ 1 インスタンスを呼ぶ。1 インスタンスは呼び出しを 1 つずつ処理するので、
+// Worker は idFromName(LEADERBOARD_NAME) で常に同じ 1 インスタンスを呼ぶ。1 インスタンスは呼び出しを 1 つずつ処理するので、
 // 全世界の合計を正確に数えられる。
 //
-// 保存するのは「平均（整数 ms）ごとのセット数」だけ（表 score_counts、利用者の承認済みの形）。
-// 名前・IP・時刻・1 セットごとの行は持たない。誰の記録かは分からず、同じ人の記録を追うこともできない。
-// 平均は MIN_PLAUSIBLE_MS〜MAX_PLAUSIBLE_MS の整数に限るので、行数は最大 4,901 行で止まる。
+// 保存する表は利用者の承認済みの 3 つだけ（形を変えるときは承認を取る。テストが形を固定している）:
+// - score_counts(score_ms, count): 平均（整数 ms）ごとのセット数。順位の正本
+// - submissions_total(day, count): 今日（UTC）受け付けた回数（全体）。全体の 1 日の上限に使う
+// - submissions_by_client(day, client, count): 今日受け付けた回数（接続元ごと）。client は回数制限と同じキー
+//   （IPv4 はアドレス、IPv6 は /64、IPv4-mapped は中の IPv4）。当日分だけを持ち、日付が変わった最初の送信で前日までの行を消す
+// 名前・時刻・1 セットごとの行は持たない。
+//
+// 順位は毎回 score_counts を全部読まずに出す（読む行の数だけ Durable Object の無料枠を使い、アカウントで共有しているため）。
+// 起動時に score_counts を 1 回だけ読み、平均ごとの数を Fenwick tree（worker/fenwick.ts）としてメモリに持つ。
+// 送信のたびに表とメモリの両方を 1 増やし、順位は木から O(log n) で出す。読む行は今日の数とこの接続元の数の 2 行だけ。
 
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers'
-import { isPlausibleTime, type RankResult } from '../src/ranking'
+import { MAX_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS, isPlausibleTime } from '../src/ranking'
+import { isValidClientKey, judgeUsage, parseRankingClientDailyLimit, parseRankingDailyLimit, utcDay } from './budget'
+import { FenwickTree } from './fenwick'
 
-/** この Durable Object は var を使わない */
-export type LeaderboardEnv = Record<string, never>
+export interface LeaderboardEnv {
+  /** 1 日（UTC）に受け付ける回数（全体）。0 なら受け付けない。不正な値は既定値 5000 */
+  RANKING_DAILY_LIMIT?: string
+  /** 1 つの接続元が 1 日（UTC）に送れる回数。0 なら受け付けない。不正な値は既定値 30 */
+  RANKING_DAILY_LIMIT_PER_CLIENT?: string
+}
 
-// 形を変えるときは利用者の承認を取る（永続データの形）。テストが形を固定している
-const SCHEMA = 'CREATE TABLE IF NOT EXISTS score_counts (score_ms INTEGER PRIMARY KEY, count INTEGER NOT NULL)'
+/** submit の結果。受け付けたら順位と全セット数。上限で断ったら、全体（global）か接続元ごと（client）か */
+export type SubmitResult =
+  | { readonly ok: true; readonly rank: number; readonly total: number }
+  | { readonly ok: false; readonly reason: 'global' | 'client' }
 
-type SumRow = { below: number; total: number }
+// 形を変えるときは利用者の承認を取る（永続データの形）
+const SCHEMA = [
+  'CREATE TABLE IF NOT EXISTS score_counts (score_ms INTEGER PRIMARY KEY, count INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS submissions_total (day TEXT PRIMARY KEY, count INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS submissions_by_client (day TEXT NOT NULL, client TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, client))',
+] as const
+
+/** 平均として取りうる値の数（100〜5000 の整数で 4,901）。木の大きさ */
+const SCORE_SLOTS = MAX_PLAUSIBLE_MS - MIN_PLAUSIBLE_MS + 1
+
+type ScoreRow = { score_ms: number; count: number }
+type CountRow = { count: number }
+
+const slotOf = (scoreMs: number): number => scoreMs - MIN_PLAUSIBLE_MS
 
 export class Leaderboard extends DurableObject<LeaderboardEnv> {
+  readonly #scores = new FenwickTree(SCORE_SLOTS)
+
   constructor(ctx: DurableObjectState, env: LeaderboardEnv) {
     super(ctx, env)
-    ctx.storage.sql.exec(SCHEMA)
+    // 表を作り、score_counts をメモリの木に読み込む。終わるまで RPC を受けない
+    void ctx.blockConcurrencyWhile(async () => {
+      for (const statement of SCHEMA) ctx.storage.sql.exec(statement)
+      for (const row of ctx.storage.sql.exec<ScoreRow>('SELECT score_ms, count FROM score_counts').toArray()) {
+        // 範囲は受け付けるときに確かめているので、表には範囲内の値しか無い。念のため外れた行は数えない
+        if (isPlausibleTime(row.score_ms)) this.#scores.add(slotOf(row.score_ms), row.count)
+      }
+    })
   }
 
   /**
    * 平均 scoreMs のセットを 1 つ数え、そのセットの順位と全セット数を返す。
-   * 順位 = scoreMs より小さい平均のセット数 + 1（同じ平均は同じ順位）。全セット数はこのセットを含める。
-   * Worker でも確かめているが、ここでも範囲（整数、MIN_PLAUSIBLE_MS〜MAX_PLAUSIBLE_MS）を確かめ、外れたら例外を投げる。
-   * 同期の SQL だけを 1 つのトランザクションで実行するので、途中で失敗したら数えた分も取り消す
+   * clientKey は回数制限と同じ接続元のキー。全体と接続元ごとの 1 日の上限を確かめ、どちらかに当たったら何も保存せず理由を返す。
+   * 上限の確認と 3 つの表の更新は 1 つのトランザクションで行う（途中で失敗したら全部取り消し、メモリの木も変えない）。
+   * scoreMs が範囲内の整数でなければ例外（Worker でも確かめている）。clientKey が不正なら 'client' で断る（AiBudget と同じ）
    */
-  async submit(scoreMs: number): Promise<RankResult> {
+  async submit(scoreMs: number, clientKey: string): Promise<SubmitResult> {
     if (!isPlausibleTime(scoreMs)) throw new RangeError('score out of range')
+    if (!isValidClientKey(clientKey)) return { ok: false, reason: 'client' }
+    const limits = {
+      total: parseRankingDailyLimit(this.env.RANKING_DAILY_LIMIT),
+      client: parseRankingClientDailyLimit(this.env.RANKING_DAILY_LIMIT_PER_CLIENT),
+    }
+    const today = utcDay(new Date())
     const { sql } = this.ctx.storage
-    return this.ctx.storage.transactionSync(() => {
+
+    const judged = this.ctx.storage.transactionSync(() => {
+      sql.exec('DELETE FROM submissions_total WHERE day < ?', today)
+      sql.exec('DELETE FROM submissions_by_client WHERE day < ?', today)
+      const total = sql.exec<CountRow>('SELECT count FROM submissions_total WHERE day = ?', today).toArray()[0]?.count ?? 0
+      const client =
+        sql
+          .exec<CountRow>('SELECT count FROM submissions_by_client WHERE day = ? AND client = ?', today, clientKey)
+          .toArray()[0]?.count ?? 0
+      const result = judgeUsage({ total, client }, limits)
+      if (result !== 'ok') return result
+
+      sql.exec(
+        'INSERT INTO submissions_total (day, count) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET count = count + 1',
+        today,
+      )
+      sql.exec(
+        'INSERT INTO submissions_by_client (day, client, count) VALUES (?, ?, 1) ON CONFLICT (day, client) DO UPDATE SET count = count + 1',
+        today,
+        clientKey,
+      )
       sql.exec(
         'INSERT INTO score_counts (score_ms, count) VALUES (?, 1) ON CONFLICT (score_ms) DO UPDATE SET count = count + 1',
         scoreMs,
       )
-      const { below, total } = sql
-        .exec<SumRow>(
-          'SELECT COALESCE(SUM(CASE WHEN score_ms < ? THEN count END), 0) AS below, COALESCE(SUM(count), 0) AS total FROM score_counts',
-          scoreMs,
-        )
-        .one()
-      return { rank: below + 1, total }
+      return result
     })
+    if (judged !== 'ok') return { ok: false, reason: judged }
+
+    // 表に書けた（トランザクションが確定した）後でだけ、メモリの木を 1 増やす
+    const slot = slotOf(scoreMs)
+    this.#scores.add(slot, 1)
+    return { ok: true, rank: this.#scores.prefixSum(slot) + 1, total: this.#scores.total }
   }
 }

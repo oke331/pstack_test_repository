@@ -18,6 +18,12 @@
 # npm run dev ではローカルの Durable Object（.wrangler/state に保存）に数えるので、本番の集計には混ざらない
 # RANKING_ENABLED=true
 #
+# 全体順位を 1 日（UTC）に受け付ける回数（全体）。0 なら受け付けない（429）。空・0 以上の整数でない値は 5000 として扱う
+# RANKING_DAILY_LIMIT=5000
+#
+# 1 つの接続元が 1 日（UTC）に送れる回数。0 なら受け付けない（429）。空・0 以上の整数でない値は 30 として扱う
+# RANKING_DAILY_LIMIT_PER_CLIENT=30
+#
 # 開発用のスタブ。"true" のとき本物の AI を呼ばず、決まった文を返す（課金されない）。
 # npm run dev（vite dev）では vite.config.ts が AI_STUB=true を自動で足すので、書かなくてもスタブになる。
 # npm run dev で本物の Workers AI を試すときだけ、次の行の # を外して false にし、開発サーバーを起動し直す（呼ぶたびに無料枠・課金に数えられる）。

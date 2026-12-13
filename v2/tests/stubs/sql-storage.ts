@@ -1,7 +1,7 @@
 // テスト用の Durable Object の保存領域（ctx.storage）。本物の SQLite（node:sqlite）で SQL を実行し、
 // 本番と同じ SQL 文がそのまま動くことを確かめる。exec は 1 文ずつ、transactionSync は BEGIN/COMMIT で包む。
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import type { DurableObjectStorage, SqlStorageCursor, SqlStorageValue } from 'cloudflare:workers'
+import type { DurableObjectState, DurableObjectStorage, SqlStorageCursor, SqlStorageValue } from 'cloudflare:workers'
 
 export interface FakeStorage extends DurableObjectStorage {
   /** テストから直接中身を読み書きするための口 */
@@ -43,4 +43,12 @@ export function makeSqlStorage(): FakeStorage {
       }
     },
   }
+}
+
+/**
+ * テスト用の ctx（DurableObjectState）。blockConcurrencyWhile は callback をすぐ呼ぶ
+ * （本物も、callback の同期部分はコンストラクタの中で実行される）
+ */
+export function makeState(storage: FakeStorage = makeSqlStorage()): DurableObjectState & { readonly storage: FakeStorage } {
+  return { storage, blockConcurrencyWhile: (callback) => callback() }
 }

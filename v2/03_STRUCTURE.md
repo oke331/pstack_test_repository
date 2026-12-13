@@ -24,7 +24,7 @@ v2/
 ├── vitest.config.ts
 ├── playwright.config.ts
 ├── wrangler.jsonc                 # Workers の設定（静的アセット dist、AI・ratelimits 2 つ・Durable Object 2 つ・migrations、var）
-├── .dev.vars.example              # 項目名のみ（var 5 つと開発用の AI_STUB。コメントで書く）
+├── .dev.vars.example              # 項目名のみ（var 7 つと開発用の AI_STUB。コメントで書く）
 ├── index.html                     # Vite のエントリ
 ├── statechart/                    # v1 の feat/logic から流用（TLA+ 仕様と chart.mmd）
 ├── src/
@@ -52,7 +52,8 @@ v2/
 │   ├── index.ts                   # 入口。/api/comment（検査・回数制限・Workers AI）と /api/score の振り分け
 │   ├── request.ts                 # 2 つの API が共有する検査の部品（メソッド・Origin・Content-Type・本文・IP のキー・回数制限）
 │   ├── score.ts                   # 【任意】POST /api/score（検査・回数制限・Leaderboard）
-│   ├── leaderboard.ts             # 【任意】全体順位を数える Durable Object（SQLite 版、表 score_counts）
+│   ├── leaderboard.ts             # 【任意】全体順位を数える Durable Object（SQLite 版、表 3 つ、1 日の上限）
+│   ├── fenwick.ts                 # 【任意】平均ごとの数を持つ Fenwick tree（順位を O(log n) で出す）
 │   ├── ai-budget.ts               # 日次予算を数える Durable Object（SQLite 版）
 │   ├── budget.ts                  # 日次予算の計算（純粋関数）
 │   └── cloudflare-workers.d.ts    # `cloudflare:workers` のうち使う部分だけの型
@@ -67,7 +68,9 @@ v2/
 │   ├── vite-config.test.ts        # 【任意】vite dev でだけ AI_STUB を足すこと
 │   ├── AiComment.test.tsx         # 【任意】AiComment の表示と aria-live
 │   ├── ranking.test.ts            # 【任意】受け付ける範囲・返事の形・上位 %
-│   ├── leaderboard.test.ts        # 【任意】Leaderboard（順位の数え方・同着・トランザクション・表の形）
+│   ├── leaderboard.test.ts        # 【任意】Leaderboard（順位の数え方・全件集計との一致・1 日の上限・トランザクション・表の形）
+│   ├── fenwick.test.ts            # 【任意】Fenwick tree（素直に数えた答えとの一致）
+│   ├── ranking-budget.test.ts     # 【任意】全体順位の 1 日の上限の読み方と、上限切れの記憶（AI コメントと別）
 │   ├── score.test.ts              # 【任意】/api/score の検査・順番・停止スイッチ・回数制限・失敗時
 │   ├── api-score.test.ts          # 【任意】画面側の submitScore
 │   ├── useRanking.test.tsx        # 【任意】useRanking（1 セット 1 回、StrictMode、中断）
@@ -92,12 +95,13 @@ v2/
 | `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し。`/api/score` は `worker/score.ts` へ振り分ける | `fetch`（`/api/comment`・`/api/score` を振り分け）、`AiBudget`・`Leaderboard`（再 export。wrangler がクラスを見つけるため）、`MAX_BODY_BYTES`・`rateLimitKey`（`request.ts` から再 export） | 9章, 12章 |
 | `worker/request.ts` | 【任意】2 つの API が共有する検査と応答の部品 | `MAX_BODY_BYTES`、`RateLimiter`、`ErrorCode`、`json`、`error`、`noContent`、`errorName`、`readBodyText`、`readJsonBody`、`isSameOrigin`、`isJsonContentType`、`rateLimitKey`、`checkRequestHeaders`、`clientKeyOf`、`checkLimit` | 9章, 12章 |
 | `worker/score.ts` | 【任意】`POST /api/score`。検査、停止スイッチ、回数制限（`SCORE_LIMITER`）、平均の計算（`summarize`）、`Leaderboard` の呼び出し | `SCORE_PATH`、`LEADERBOARD_NAME`、`ScoreEnv`、`LeaderboardStub`、`parseScoreTimes`、`handleScore` | 12章 |
-| `worker/leaderboard.ts` | 【任意】全体順位を数える Durable Object（SQLite 版）。表 `score_counts(score_ms, count)` だけを持つ。形を変えるときは利用者の承認を取る | `Leaderboard.submit(scoreMs)`（`{ rank, total }`）| 12章 |
+| `worker/leaderboard.ts` | 【任意】全体順位を数える Durable Object（SQLite 版）。表 `score_counts`・`submissions_total`・`submissions_by_client` の 3 つだけを持ち、起動時に `score_counts` を Fenwick tree に読み込む。形を変えるときは利用者の承認を取る | `Leaderboard.submit(scoreMs, clientKey)`（`{ ok: true, rank, total }` か `{ ok: false, reason }`）、`SubmitResult`、`LeaderboardEnv` | 12章 |
+| `worker/fenwick.ts` | 【任意】位置ごとの数と先頭からの合計（Fenwick tree）。保存しない | `FenwickTree`（`add`、`prefixSum`、`total`） | 12章 |
 | `src/ranking.ts` | 【任意】全体順位の純粋関数。画面と Worker が共有する | `MIN_PLAUSIBLE_MS`、`MAX_PLAUSIBLE_MS`、`RankResult`、`isPlausibleTime`、`isPlausibleSet`、`isRankResult`、`topPercent` | 12章 |
 | `src/api/score.ts`・`src/hooks/useRanking.ts`・`src/components/Ranking.tsx` | 【任意】画面側の送信、状態、表示（`useOncePerSet` を AI コメントと共有） | `submitScore`、`SCORE_TIMEOUT_MS`、`useRanking`、`RankingState`、`Ranking`、`formatRanking`、`RANKING_LOADING_TEXT` | 12.1 |
 | `worker/ai-budget.ts` | 【任意】AI を呼ぶ回数の日次予算を数える Durable Object（SQLite 版） | `AiBudget.consume()`（`'ok' \| 'client' \| 'global'` を返す）、`AiBudget.tryConsume()`（旧版向け。boolean。消してよいのは、すべての Worker が `consume` を呼ぶ版になり、その後 1 回リリースして旧版の Worker と Durable Object が残っていないとき。Worker 側の `consumeBudget` の回し先も同時に消す） | 9章 |
-| `worker/budget-cache.ts` | 【任意】全体の予算切れを isolate のメモリに短い間（60 秒、同じ UTC の日のうち）だけ覚える | `GLOBAL_EXHAUSTED_TTL_MS`、`isBudgetExhausted`、`markBudgetExhausted`、`resetBudgetCacheForTesting`（テスト用） | 9章 |
-| `worker/budget.ts` | 【任意】日次予算の計算（純粋関数） | `DEFAULT_AI_DAILY_LIMIT`、`DEFAULT_AI_DAILY_LIMIT_PER_CLIENT`、`parseDailyLimit`、`parseClientDailyLimit`、`utcDay`、`judgeUsage`、`BudgetResult`、`isValidClientKey` | 9章 |
+| `worker/budget-cache.ts` | 【任意】全体の上限切れを isolate のメモリに短い間（60 秒、同じ UTC の日のうち）だけ覚える。AI コメントと全体順位で別々に覚える | `GLOBAL_EXHAUSTED_TTL_MS`、`createExhaustionCache`、`ExhaustionCache`、`rankingBudgetCache`、`isBudgetExhausted`、`markBudgetExhausted`、`resetBudgetCacheForTesting`（テスト用） | 9章, 12章 |
+| `worker/budget.ts` | 【任意】日次予算・1 日の上限の計算（純粋関数） | `DEFAULT_AI_DAILY_LIMIT`、`DEFAULT_AI_DAILY_LIMIT_PER_CLIENT`、`DEFAULT_RANKING_DAILY_LIMIT`、`DEFAULT_RANKING_DAILY_LIMIT_PER_CLIENT`、`parseDailyLimit`、`parseClientDailyLimit`、`parseRankingDailyLimit`、`parseRankingClientDailyLimit`、`utcDay`、`judgeUsage`、`BudgetResult`、`isValidClientKey` | 9章, 12章 |
 
 - 依存の向きは、`App` → `hooks` → `logic`・`timer`・`storage` の一方向。`logic`・`timer`・`storage` は互いを呼ばない（v1 と同じ）。
 - `components/*` は `logic`・`timer`・`storage` を直接呼ばない。`useGame` の返り値だけを受け取る。
@@ -166,7 +170,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | チェック名 | 共通 CI の Reusable Workflow を使う場合は、`ci / build` と `ci / e2e` に揃える。使わない場合は、同じ内容を `ci.yml` に直接書く（初期化のときに決める） |
 | Dependabot | `.github/dependabot.yml` に npm（ディレクトリ `/v2`）と github-actions（ディレクトリ `/`）、weekly。`@cloudflare/vite-plugin` のメジャー更新は除外する（2.x は `wrangler.jsonc` を読まないため） |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
-| 全体順位の回数制限 | `worker/score.ts` で `ratelimits` バインディング `SCORE_LIMITER` を使い、接続元ごとに 60 秒あたり 5 回（キーは AI コメントと同じ）。止める手段は var `RANKING_ENABLED`（`"true"` 以外なら 204）。誰でも範囲内の偽の記録を送れることは受け入れている（仕様 12章「悪用について」） |
+| 全体順位の回数制限 | `worker/score.ts` で `ratelimits` バインディング `SCORE_LIMITER` を使い、接続元ごとに 60 秒あたり 5 回（キーは AI コメントと同じ）。加えて `Leaderboard` が 1 日（UTC）の上限を数える（全体 `RANKING_DAILY_LIMIT` 既定 5000、接続元ごと `RANKING_DAILY_LIMIT_PER_CLIENT` 既定 30。`"0"` なら受け付けない）。全体の上限切れは isolate のメモリに 60 秒覚える（AI コメントとは別）。止める手段は var `RANKING_ENABLED`（`"true"` 以外なら 204）。誰でも範囲内の偽の記録を送れることは受け入れている（仕様 12章「悪用について」）。汚れたときの作り直しは 6.1.3 |
 | AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。どちらも `"0"` なら AI を呼ばない。全体の予算切れは isolate のメモリに 60 秒（`GLOBAL_EXHAUSTED_TTL_MS`、同じ UTC の日のうち）だけ覚え、その間は Durable Object を呼ばずに 429。AI を止める主な手段は var `AI_ENABLED`（`"true"` 以外なら 204）。`npm run dev` は既定でスタブ（`AI_STUB`、仕様 10章） |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
@@ -204,6 +208,20 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | 2 | ルートディレクトリを `v2`、ビルドを `npm ci && npm run build`、デプロイを `npx wrangler deploy` にする | SHINODA |
 | 3 | 「`main` へのマージ = 本番」「feature ブランチの push = Preview」に一本化する | SHINODA |
 | 4 | 1回マージして、本番への反映を確かめる。以後、手動の公開（6.1.1）はやめる | SHINODA |
+
+#### 6.1.3 全体順位を作り直す（汚されたとき）
+
+偽の記録で全体順位が汚れたときは、新しい空の `Leaderboard` インスタンスに切り替える。管理用の公開エンドポイントは作らない（作ると、それ自体を守る仕組みが要る）。いつもの公開の手順だけで済み、前の記録は消さずに残るので、間違えても戻せる。
+
+| 順 | やること | 確かめること |
+|---|---|---|
+| 1 | すぐ止めたいときは、var `RANKING_ENABLED` を `"false"` にして公開する（6.1.1）。画面に順位が出なくなる | `/api/score` が 204 を返す |
+| 2 | feature ブランチで `worker/score.ts` の `LEADERBOARD_NAME` を新しい名前に変える（例: `'global'` → `'global-2026-12-20'`）。名前を固定している `tests/score.test.ts` の期待値も同じに直す | `npm test` が通る |
+| 3 | PR → マージ → 公開する（6.1.1。migrations は変えないので `versions upload` で出せる）。止めていたなら同時に `RANKING_ENABLED` を `"true"` に戻す | 本番で 1 セット遊び、「全体順位 1 位（最初の記録です）」が出る |
+
+- `idFromName` に別の名前を渡すと、別の空のインスタンスになる。表（3 つ）も送信回数もそこで最初から数え直す。
+- 前のインスタンスと記録は残るが、どこからも呼ばれない（Durable Object は Worker の中からしか呼べない）。戻すときは `LEADERBOARD_NAME` を前の名前にして公開する。
+- 名前を変えても、`wrangler.jsonc` の `migrations` は変えない（クラスは同じ `Leaderboard` のまま）。
 
 ## 7. テスト
 
