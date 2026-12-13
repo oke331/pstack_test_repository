@@ -16,6 +16,7 @@
 | 保存 | `src/storage.ts` | ベスト記録の読み込み・更新・保存。失敗しても例外を投げない | `storage.js` に型を付ける |
 | 画面 | `src/App.tsx`、`src/components/*`、`src/hooks/useGame.ts` | 状態を描画し、入力を状態遷移に流す | 新規（v1 の `app.js`・`index.html`・`style.css` の置き換え） |
 | AI コメント（任意） | `worker/index.ts` | Cloudflare Workers。`POST /api/comment` を受け、Workers AI（`env.AI`）に問い合わせる | 新規 |
+| 全体順位（任意） | `worker/score.ts`、`worker/leaderboard.ts`、`src/ranking.ts` | `POST /api/score` を受け、Durable Object `Leaderboard` で全セットの平均を数えて順位を返す（12章） | 新規 |
 
 - ES モジュール（`import` / `export`）を使う。v1 の `module.exports` の分岐と、グローバルへの配置は廃止する。
 - `logic.ts` は DOM・タイマー・`localStorage` に触らない。`timer.ts` の乱数と `storage.ts` の保存先は、テストで差し替えられるよう引数で受け取る（v1 と同じ）。
@@ -130,7 +131,7 @@ v1 と同じ。
 | ルート | `main.tsx` で `MantineProvider` を置き、`defaultColorScheme="auto"` で OS に追従する（FR-9） |
 | 背景色 | 状態ごとに切り替える。待機=赤系、合図=緑系、フライング=橙系、それ以外=テーマの標準色。Mantine のテーマ色（`red`・`green`・`orange`）を使い、ライト・ダークの両方で文字のコントラストを保つ |
 | 文字 | 大きな `Title` / `Text` で、状態・ミリ秒・「n / 5」を表示する |
-| 結果画面 | `Paper` に、上から「結果」の見出し、平均・最速、AI コメント欄（9.1）、5回の記録の一覧、ベスト記録、「もう一度」ボタンの順に並べる |
+| 結果画面 | `Paper` に、上から「結果」の見出し、平均・最速、全体順位（12.1）、AI コメント欄（9.1）、5回の記録の一覧、ベスト記録、「もう一度」ボタンの順に並べる |
 | 幅 | 375px で横スクロールが出ない（NFR-3） |
 | アクセシビリティ | 状態の変化を `aria-live="polite"` の領域で伝える。遊び方は変化ではないので、この領域の外に置く |
 
@@ -235,11 +236,11 @@ v1 と同じ。
 |---|---|
 | ローカル | `npm run dev`（Vite + `@cloudflare/vite-plugin`）。Worker・回数制限・Durable Object もローカルで動く。課金を避けるため、`vite dev` のときだけ `vite.config.ts` が var `AI_STUB="true"` を足し、Worker は本物の Workers AI を呼ばず決まった文を返す（検査・回数制限・日次の予算はそのまま通す）。ビルド（本番に出すもの）・`vite preview`・`wrangler dev` には足さない。本物の AI を試すときは `.dev.vars` に `AI_STUB=false` を書いて開発サーバーを起動し直す（`.dev.vars` は vars を上書きする）。本番の `wrangler.jsonc` には `AI_STUB` を書かない |
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
-| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`migrations` の `new_sqlite_classes`）を宣言する |
-| 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT` は var。開発用の `AI_STUB` は `wrangler.jsonc` に書かない。`.dev.vars.example` に 5 つの項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
+| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`、`SCORE_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`LEADERBOARD` → クラス `Leaderboard`。`migrations` の `new_sqlite_classes` で、`v1` が `AiBudget`、`v2` が `Leaderboard`）を宣言する。適用した `migrations` の tag は書き換えず、足すだけにする |
+| 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT`・`RANKING_ENABLED` は var。開発用の `AI_STUB` は `wrangler.jsonc` に書かない。`.dev.vars.example` に 6 つの項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
 | CSP | `index.html` の `<meta http-equiv="Content-Security-Policy">` で付ける（AI の出力を表示するページの多層防御）。`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`。`style-src` の `'unsafe-inline'` は Mantine が実行時に入れる `<style>` のため。開発サーバーの React Refresh のインラインスクリプトは Vite がこの meta より前に入れるので、`npm run dev` もこのまま動く。E2E が本番ビルドで違反の無いことを確かめる |
 | 埋め込みの禁止 | `frame-ancestors` は meta の CSP では効かないため、`public/_headers`（Workers Static Assets が読む）で静的アセットの応答ヘッダーとして付ける。`Content-Security-Policy: frame-ancestors 'none'` と、古いブラウザ向けの `X-Frame-Options: DENY`。ヘッダーの CSP は `frame-ancestors` だけで、ほかの指令は meta が正本（2 つの CSP は両方が効く） |
-| デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1 |
+| デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1。Durable Object の `migrations` を足した版（全体順位を入れる版の `v2` など）は `versions upload` では出せないので、`npx wrangler deploy` で出す |
 
 ## 11. 検証仕様
 
@@ -259,5 +260,46 @@ v1 の V-1〜V-7 を引き継ぎ、v2 で加わるものを足す。
 | V-10 | フライング直後に待機時間が過ぎるのを待つ | 古いタイマーで合図が出ない（`NoTimerOutsideWaiting`） | 2.1 | 単体（フェイクタイマー）+ E2E |
 | V-12 | スマホのエミュレーション（iPhone・Android、`hasTouch`）で、タップだけで1セット遊ぶ（開始は「スタート」「もう一度」のタップ）。連打・長押し・2本指タップ、横向き（667×375）で `idle` のボタン以外に触れる操作も試す | 最後まで遊べ、拡大・長押しメニュー・文字選択・2重計測が起きない。ボタン以外に触れても新しいセットは始まらない | AC-11 | E2E（Playwright の端末エミュレーション） |
 | V-11 | 【任意】AI の呼び出しを失敗させる（通信の失敗・204） | 結果画面が通常どおり表示され、コメント欄のカード（読み込み中を含む）は残らない。返事を遅らせると、待つ間は読み込み中のカード、届いたらラベル付きのカードが出る（9.1） | AC-9 | E2E（ネットワークを失敗・遅延させる） |
+| V-13 | 【任意】1 セット遊び、`/api/score` の返事を遅らせる・204・通信の失敗・429 にする | 待つ間は「順位を計算中…」、届いたら平均・最速のすぐ下に「全体順位 N 位 / M セット（上位 P%）」。失敗・停止中は何も出さず（読み込み中も残らない）、結果画面のほかの部分は変わらない。375px で横スクロールが出ない。ライト・ダークで背景に対して 4.5:1 以上（12.1） | 12章 | 単体 + E2E（`/api/score` を差し替える） |
 
 テストの方針は、`03_STRUCTURE.md` の「テスト」の章に書く。
+
+## 12. 全体順位（任意）
+
+ゲーム本体の後に足す機能。誰がいつ遊んだセットも、すべて 1 つの集計に入れ、結果画面に「今のセットが、これまでに遊ばれた全セットの中でどのあたりか」を出す。名前は聞かず、人ごとの記録も持たない。競争の記録ではなく、「自分が今どれぐらいの位置にいるか」を知るための目安とする。本体は、この機能がなくても完結して動く。
+
+| 項目 | 内容 |
+|---|---|
+| 順位の基準 | 5 回の**平均**（`summarize` の四捨五入した整数 ms）。小さいほど上位 |
+| 呼び出し | `finished` に入ったとき、画面から `POST /api/score` を 1 回だけ呼ぶ（`src/hooks/useRanking.ts`）。範囲外の回（下の「受け付ける範囲」）を含むセットは送らない |
+| リクエスト | `{ "times": number[] }`。5 回の記録の数値だけを送る。名前・平均などは送らない（送られても使わない） |
+| 受け付ける範囲 | 各回は `MIN_PLAUSIBLE_MS`（100）〜 `MAX_PLAUSIBLE_MS`（5000）の整数（両端を含む、`src/ranking.ts`）。外れた回を含むセットは 400 で、何も数えない。理由: 人が見てから押すまでには、どれだけ速くても 100ms 前後かかり、それより速いのは合図の前に押し始めたまぐれ。5 秒以上は画面から目を離していたなどで、反応速度の比較にならない。どちらも集計に入れると目安が狂う。ゲームの記録そのものには上限が無く、AI コメント（9章）は 0〜10000 を受け付けるが、順位はこの範囲に絞る。範囲を絞ると、表の行数も最大 4,901 行で止まる |
+| 平均の計算 | Worker が `times` から `summarize`（`src/logic.ts`、画面と同じ関数）で計算する。式を二重に書かない |
+| 応答 | 200 `{ "rank": number, "total": number }`。`rank` は 1 以上 `total` 以下、`total` はこのセットを含めた全セット数。`Cache-Control: no-store` |
+| 検査の順番（Worker 側） | `/api/comment` と同じ考え方。メソッド（POST 以外は 405、`Allow: POST`）→ Origin（同一オリジン以外は 403）→ Content-Type（`application/json` 以外は 415）→ 本文（1,024 バイトまで。超える・読めない・JSON でない・形が違う・範囲外は 400）→ 停止スイッチ（`RANKING_ENABLED`）→ 接続元 IP（`CF-Connecting-IP`、無い・空なら 400）→ IP ごとの回数制限（429、確認自体の失敗は 502）→ Durable Object（失敗・想定外の返事は 502）。エラーの本文は `{ "error": "bad_request" \| "forbidden" \| "unsupported_media_type" \| "rate_limited" \| "ranking_unavailable" \| "method_not_allowed" }` だけで、詳細はログにだけ残す |
+| 停止スイッチ | var `RANKING_ENABLED`。`"true"` 以外（未設定を含む）のとき、Worker は回数制限も数えず Durable Object も呼ばずに 204 を返し、画面は順位を出さない。`AI_ENABLED` とは別 |
+| 回数制限（IP ごと） | `ratelimits` バインディング `SCORE_LIMITER`（`/api/comment` の `COMMENT_LIMITER` とは別に数える）で、接続元ごとに **60 秒あたり 5 回**まで。キーは `/api/comment` と同じ `rateLimitKey`（IPv4 はアドレス、IPv6 は /64、IPv4-mapped は中の IPv4）。1 セットは最短でも 7 秒ほどかかるので、休まず続けて遊ぶと当たることがあり、そのときは順位が出ないだけ |
+| 集計（Durable Object） | SQLite 版 Durable Object `Leaderboard`（`worker/leaderboard.ts`、バインディング `LEADERBOARD`）の 1 インスタンスを `idFromName("global")` で呼び、RPC `submit(scoreMs)` で 1 セット分を足して `{ rank, total }` を受け取る。`submit` は `ctx.storage.transactionSync` の中で、(1) `score_ms` の行を 1 増やし（無ければ 1 で作る）、(2) 順位と全セット数を数える。途中で失敗したら全部取り消す。`scoreMs` は Durable Object でも確かめ（範囲内の整数でなければ例外）、何も数えない |
+| 順位の数え方 | 順位 = `scoreMs` より小さい平均のセット数の合計 + 1。同じ平均は同じ順位（同着）。全セット数 = 全行の `count` の合計 |
+| 保存の形 | 表は `score_counts(score_ms INTEGER PRIMARY KEY, count INTEGER NOT NULL)` の 1 つだけ（平均の整数 ms ごとのセット数）。名前・IP・時刻・1 セットごとの行は持たない。表はコンストラクタで `CREATE TABLE IF NOT EXISTS` で作る。**形を変えるときは利用者の承認を取る**（永続データの形。テストが形を固定している） |
+| 悪用について | 誰でも範囲内のもっともらしい記録を作って送れる（本物のプレイかは確かめられない）。回数制限で 1 つの接続元から送れる量（60 秒 5 回）を抑えるだけで、偽の記録は完全には防げない。全体順位は目安で競争ではないので、これを受け入れる。止めたいときは `RANKING_ENABLED` を `"true"` 以外にする |
+| タイムアウト | 画面側の `fetch` に 5 秒（`SCORE_TIMEOUT_MS`）。中断の仕組みは 9章と同じ（`src/api/abort.ts` の `abortOnEither`、`AbortSignal.any` は使わない） |
+| 失敗時 | 画面は順位を出さない。エラーは画面に表示しない。ゲームと結果表示、AI コメントは変わらない |
+
+### 12.1 画面の表示（全体順位の行）
+
+全体順位は 3 つの状態を持つ。状態は `useRanking`（`src/hooks/useRanking.ts`）が `{ status: 'loading' | 'ready' | 'none', rank?, total? }` で返し、`Ranking`（`src/components/Ranking.tsx`）が描く。1 セットに 1 回だけ送る仕組み（StrictMode の二重実行でも重ねない、「もう一度」とアンマウントで中断、遅れて届いた返事は使わない）は、AI コメントと共通の `useOncePerSet`（`src/hooks/useOncePerSet.ts`）が受け持つ。
+
+| 状態 | いつ | 表示 |
+|---|---|---|
+| `loading` | `finished` に入った最初の描画から、そのセットの返事が来るまで | 「順位を計算中…」（`data-testid="ranking-loading"`） |
+| `ready` | 順位が届いた | 「全体順位 123 位 / 4,567 セット（上位 3%）」（太字、`data-testid="ranking"`）。全体が 1 セットなら「全体順位 1 位（最初の記録です）」 |
+| `none` | `finished` 以外、範囲外の回を含むセット、停止中（204）、回数制限（429）、失敗、タイムアウト、中断（「もう一度」） | 何も出さない |
+
+| 項目 | 内容 |
+|---|---|
+| 置き場所 | 結果画面の平均・最速のすぐ下、AI コメント欄より上 |
+| 文言 | 数は `toLocaleString('ja-JP')`（3 桁区切り）。上位の割合は `ceil(rank / total × 100)`、最小 1%（整数のまま割り、浮動小数点の誤差で 1 つ上がらないようにする。`topPercent`） |
+| 大きさ | 読み込み中と順位は同じ大きさ（`sm`）の 1 行。届いたときに下の AI コメント欄が動かない。375px 幅の中身（約 300px）に、セット数 4 桁までは 1 行で収まる（Chromium 280px、WebKit 268px で実測）。それより大きい数は折り返し（`overflow-wrap: anywhere`）、横スクロールは出さない |
+| 色 | 標準の文字色。ライト・ダークのどちらでも結果のパネルの背景に対して 4.5:1 以上 |
+| 読み上げ | 順位が届いたときに 1 回だけ、控えめに読む。`aria-live="polite"`・`aria-atomic="true"` の領域を `loading` のときから置き、順位はその中に入れる（届いてから領域ごと差し込むと読まれないため）。「順位を計算中…」は領域の外に置いて読ませない（AI コメント欄の読み込み中の読み上げと重ねないため）。AI コメント欄の領域とは別の領域で、入れ子にしない |

@@ -1,6 +1,6 @@
 # 反応速度ゲーム
 
-画面の色が変わったら、すぐに押す反応速度ゲームです。画面が赤く「まだ待って…」と出ているあいだは押さずに待ち、緑に変わって「今押して！」と出たら、すぐに画面をタップします（PC はクリックか Space / Enter）。5 回で 1 セットで、平均・最速と、これまでのベスト記録をブラウザに残します。緑になる前に押すとフライングで、その回はやり直しです。セットが終わると、AI が結果に一言コメントを付けます。
+画面の色が変わったら、すぐに押す反応速度ゲームです。画面が赤く「まだ待って…」と出ているあいだは押さずに待ち、緑に変わって「今押して！」と出たら、すぐに画面をタップします（PC はクリックか Space / Enter）。5 回で 1 セットで、平均・最速と、これまでのベスト記録をブラウザに残します。緑になる前に押すとフライングで、その回はやり直しです。セットが終わると、そのセットがこれまでに遊ばれた全セットの中で何位かを出し、AI が結果に一言コメントを付けます。
 
 公開中: https://reaction-game-v2.sinoda.workers.dev （スマートフォンでも PC でも遊べます）
 
@@ -34,6 +34,7 @@
 - 5 回で 1 セットです。結果画面に 5 回の記録・平均（四捨五入）・最速を出します。
 - ベスト記録（ベスト平均・ベスト最速）をブラウザの `localStorage` に保存し、リロード後も表示します。保存できない環境（プライベートモードなど）でも、ゲームは最後まで遊べます。
 - フライングした回は記録に入れず、回数を進めずにやり直します。
+- 結果画面に全体順位を出します（例: 「全体順位 123 位 / 4,567 セット（上位 3%）」）。誰が遊んだセットもすべて 1 つの集計に入れ、5 回の平均で順位を決めます。名前は聞かず、人ごとの記録も持ちません。競争ではなく、「今どれぐらいの位置か」の目安です。止まっている・失敗したときは何も出さず、ゲームはそのまま動きます。
 - 結果画面に「AI からのひとこと」のカードを出します。返事を待つあいだは「AI がコメントを考えています…」のカードを出します。AI が止まっている・失敗したときはカードを出さず、ゲームと結果表示はそのまま動きます。
 - 画面の配色は、OS の設定に合わせてライト・ダークを自動で切り替えます。
 - スマートフォンを主に考えた画面です。幅 375px でも横スクロールが出ず、ダブルタップの拡大・長押しのメニュー・文字選択・引っ張って更新が起きません。
@@ -50,12 +51,13 @@
 | E2E | Playwright 1.66.0。端末は `chromium`（Desktop Chrome）・`webkit-iphone`（iPhone 15）・`pixel`（Pixel 7）の 3 つ |
 | 配信 | Cloudflare Workers（静的アセット付き）。Worker 名 `reaction-game-v2`、`compatibility_date` は `2026-12-01`、wrangler 4.173.1 |
 | AI コメント | Workers AI の `@cf/google/gemma-4-26b-a4b-it`（バインディング `AI`。API キーは不要） |
-| 回数制限 | Workers の Rate Limiting（`ratelimits` バインディング `COMMENT_LIMITER`）と、1 日の予算を数える Durable Object（SQLite 版、`AiBudget`） |
+| 回数制限 | Workers の Rate Limiting（`ratelimits` バインディング `COMMENT_LIMITER`・`SCORE_LIMITER`）と、1 日の予算を数える Durable Object（SQLite 版、`AiBudget`） |
+| 全体順位 | Durable Object（SQLite 版、`Leaderboard`）。平均（整数 ms）ごとのセット数だけを数えます |
 | CI | GitHub Actions（Node.js 24）。ジョブは `v1`・`build`・`e2e` の 3 つ（下の「開発」の章）。依存の更新は Dependabot（npm と GitHub Actions、毎週） |
 
 ## しくみ
 
-1 つの Worker が、画面のファイル（`dist`）と `/api/comment` の両方を配信します。`/api/*` だけを Worker のコードで処理し、それ以外は静的アセットがそのまま返します。
+1 つの Worker が、画面のファイル（`dist`）と `/api/comment`・`/api/score` を配信します。`/api/*` だけを Worker のコードで処理し、それ以外は静的アセットがそのまま返します。
 
 ```mermaid
 flowchart LR
@@ -65,13 +67,18 @@ flowchart LR
     W["Worker<br>worker/index.ts"]
     R["回数制限<br>COMMENT_LIMITER"]
     D["日次予算<br>Durable Object AiBudget"]
+    R2["回数制限<br>SCORE_LIMITER"]
+    L["全体順位<br>Durable Object Leaderboard"]
   end
   AI["Workers AI<br>gemma-4"]
   B -- "ページ・JS・CSS" --> S
   B -- "POST /api/comment<br>5 回の記録だけ" --> W
+  B -- "POST /api/score<br>5 回の記録だけ" --> W
   W --> R
   W --> D
   W --> AI
+  W --> R2
+  W --> L
 ```
 
 `/api/comment` は、次の順に確かめてから AI を呼びます。どこかで止まっても、画面はコメントのカードを出さないだけで、ゲームは続きます。
@@ -92,6 +99,20 @@ flowchart LR
 - 制限に当たると 429 を返します。全体の予算を使い切った日は、Worker がそれをメモリに覚え、その日のうちは Durable Object に問い合わせずに 429 を返します。
 - AI を止めるときは、var `AI_ENABLED` を `"true"` 以外（例: `"false"`）にして公開し直します。`AI_DAILY_LIMIT` か `AI_DAILY_LIMIT_PER_CLIENT` を `"0"` にしても、AI は呼ばれなくなります。
 - AI に送るのは 5 回の記録の数値だけです。個人情報や、利用者が入力した文は送りません。
+
+`/api/score`（全体順位）も、同じ考え方の順に確かめます。
+
+1. メソッドが POST か、`Origin` が同じオリジンか、`Content-Type` が JSON か
+2. 本文が 1,024 バイト以内で、5 回の記録だけか。各回は 100〜5000 ms の整数に限ります（人の反応の限界より速い回や、目を離していた回で集計を狂わせないため）。外れたら 400 で、何も数えません
+3. 停止スイッチ `RANKING_ENABLED` が `"true"` か（それ以外なら 204 を返し、数えません）
+4. 接続元ごとの回数制限（`SCORE_LIMITER`。60 秒あたり 5 回、キーは AI コメントと同じ）
+5. Durable Object `Leaderboard` に平均を 1 セット分足し、順位と全セット数を返します（平均は Worker が計算し直します）
+
+| 全体順位 | 内容 |
+|---|---|
+| 保存するもの | 表 `score_counts(score_ms, count)` だけ。平均（整数 ms）ごとのセット数です。名前・IP・時刻・1 セットごとの記録は保存しません |
+| 順位 | 自分より速い平均のセット数 + 1（同じ平均は同じ順位）。上位の割合は切り上げで、最小 1% |
+| 限界 | 誰でも範囲内のもっともらしい記録を作って送れます。回数制限で 1 つの接続元から送れる量を抑えるだけで、偽の記録は完全には防げません。目安として受け入れています。止めるときは var `RANKING_ENABLED` を `"true"` 以外にして公開し直します |
 
 ## 開発
 
@@ -115,6 +136,7 @@ npm run dev
 - `npm run dev` のときは、AI は開発用のスタブになります（`vite.config.ts` が var `AI_STUB="true"` を足します）。本物の Workers AI は呼ばず、決まった文を返すので、料金はかかりません。回数制限と 1 日の予算は、本番と同じように動きます。
 - 本物の AI を試すときは、`.dev.vars.example` を `.dev.vars` にコピーし、`AI_STUB=false` の行の `#` を外してから、開発サーバーを起動し直します。呼ぶたびに無料枠・料金に数えられます。`.dev.vars` はコミットしません。
 - `npx wrangler dev` と `vite preview` にはスタブが入らないので、本物の AI を呼びます。
+- 全体順位は、手元の Durable Object（`v2/.wrangler/state`）に数えます。本番の集計には混ざりません。
 
 ### 確かめる
 
@@ -127,7 +149,7 @@ npx playwright install chromium webkit   # 初回だけ。E2E のブラウザ
 npm run test:e2e    # E2E（Playwright。npx playwright test と同じ）
 ```
 
-E2E は本番ビルドを `vite preview` で配信して試します。Cloudflare のプラグインは外し（`CF_PLUGIN=off`）、`/api/comment` はテストの中で差し替えるので、Workers AI は呼びません。
+E2E は本番ビルドを `vite preview` で配信して試します。Cloudflare のプラグインは外し（`CF_PLUGIN=off`）、`/api/comment` と `/api/score` はテストの中で差し替えるので、Workers AI と Durable Object は呼びません。
 
 CI（`.github/workflows/ci.yml`）は、PR と `main` への push のたびに次の 3 つを動かします。
 
@@ -147,7 +169,7 @@ CI（`.github/workflows/ci.yml`）は、PR と `main` への push のたびに�
 4. `npx wrangler versions deploy <版の ID>@100%` で、その版を本番に出します。本番の URL でも動きを確かめます。
 5. 問題があれば、`npx wrangler versions deploy` で前の版に戻します。
 
-- 初回の公開と、Durable Object の `migrations` を含む版は、`versions upload` では出せません。この 2 つは手順 3〜4 の代わりに `npx wrangler deploy` で出し、出した直後に本番の URL で確かめます。
+- 初回の公開と、Durable Object の `migrations` を含む版は、`versions upload` では出せません。この 2 つは手順 3〜4 の代わりに `npx wrangler deploy` で出し、出した直後に本番の URL で確かめます。全体順位を入れる版は migration `v2`（`Leaderboard`）を含むので、`npx wrangler deploy` で出します。
 - 公開の履歴は、Cloudflare のダッシュボードの Worker の画面か `npx wrangler deployments list` で見られます。
 - 今後は Cloudflare Workers Builds（GitHub 連携）に移り、「`main` へのマージ = 本番」にする予定です。リポジトリ所有者の OKE さんの許可が要ります。
 
@@ -158,7 +180,7 @@ CI（`.github/workflows/ci.yml`）は、PR と `main` への push のたびに�
 ├── README.md              # この文書
 ├── v2/                    # アプリ本体（フォルダ名は作り直したときの名残）
 │   ├── src/               # 画面（App.tsx、components/、hooks/、logic.ts・timer.ts・storage.ts）
-│   ├── worker/            # Worker（/api/comment、日次予算の Durable Object）
+│   ├── worker/            # Worker（/api/comment、/api/score、日次予算と全体順位の Durable Object）
 │   ├── tests/             # 単体テスト（Vitest）
 │   ├── e2e/               # E2E（Playwright）
 │   ├── statechart/        # 状態遷移の TLA+ 仕様と検証結果

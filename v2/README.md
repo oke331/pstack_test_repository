@@ -7,7 +7,7 @@
 | 文書 | 内容 |
 |---|---|
 | [01_REQUIREMENTS.md](01_REQUIREMENTS.md) | 要件、受け入れ条件、決定事項 |
-| [02_SPECIFICATION.md](02_SPECIFICATION.md) | 状態遷移、計測、入力、画面、AI コメント、配信、検証項目 |
+| [02_SPECIFICATION.md](02_SPECIFICATION.md) | 状態遷移、計測、入力、画面、AI コメント、配信、検証項目、全体順位 |
 | [03_STRUCTURE.md](03_STRUCTURE.md) | ディレクトリ、ファイルの責務、CI、デプロイの手順、テストの方針 |
 | [notes/ai-model-selection.md](notes/ai-model-selection.md) | Workers AI のモデルを選んだ記録 |
 | [statechart/README.md](statechart/README.md) | 状態遷移を TLA+ で検証した結果 |
