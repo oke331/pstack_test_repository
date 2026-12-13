@@ -15,8 +15,9 @@
 // submit が届かなくなり、その行は残り続ける（消し方は 03_STRUCTURE.md 6.1.3）。
 //
 // 順位は毎回 score_counts を全部読まずに出す（読む行の数だけ Durable Object の無料枠を使い、アカウントで共有しているため）。
-// 起動時に score_counts を 1 回だけ読み、平均ごとの数を Fenwick tree（worker/fenwick.ts）としてメモリに持つ。
-// 送信のたびに表とメモリの両方を 1 増やし、順位は木から O(log n) で出す。読む行は今日の数とこの接続元の数の 2 行だけ。
+// 起動後に受け付けた最初の送信で score_counts を 1 回だけ読み、平均ごとの数を Fenwick tree（worker/fenwick.ts）として
+// メモリに持つ（起動しただけ・上限で断るだけでは読まない。休眠のたびの全件読みを減らすため）。
+// その後は送信のたびに表とメモリの両方を 1 増やし、順位は木から O(log n) で出す。読む行は今日の数とこの接続元の数の 2 行だけ。
 
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers'
 import { MAX_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS, isPlausibleTime } from '../src/ranking'
@@ -51,18 +52,25 @@ type CountRow = { count: number }
 const slotOf = (scoreMs: number): number => scoreMs - MIN_PLAUSIBLE_MS
 
 export class Leaderboard extends DurableObject<LeaderboardEnv> {
-  readonly #scores = new FenwickTree(SCORE_SLOTS)
+  /** score_counts を写したメモリの木。起動後に受け付けた最初の送信で作る（それまでは null） */
+  #scores: FenwickTree | null = null
 
   constructor(ctx: DurableObjectState, env: LeaderboardEnv) {
     super(ctx, env)
-    // 表を作り、score_counts をメモリの木に読み込む。終わるまで RPC を受けない
+    // 表を作る。終わるまで RPC を受けない
     void ctx.blockConcurrencyWhile(async () => {
       for (const statement of SCHEMA) ctx.storage.sql.exec(statement)
-      for (const row of ctx.storage.sql.exec<ScoreRow>('SELECT score_ms, count FROM score_counts').toArray()) {
-        // 範囲は受け付けるときに確かめているので、表には範囲内の値しか無い。念のため外れた行は数えない
-        if (isPlausibleTime(row.score_ms)) this.#scores.add(slotOf(row.score_ms), row.count)
-      }
     })
+  }
+
+  /** score_counts を全部読んで木を作る */
+  #loadScores(): FenwickTree {
+    const scores = new FenwickTree(SCORE_SLOTS)
+    for (const row of this.ctx.storage.sql.exec<ScoreRow>('SELECT score_ms, count FROM score_counts').toArray()) {
+      // 範囲は受け付けるときに確かめているので、表には範囲内の値しか無い。念のため外れた行は数えない
+      if (isPlausibleTime(row.score_ms)) scores.add(slotOf(row.score_ms), row.count)
+    }
+    return scores
   }
 
   /**
@@ -109,9 +117,11 @@ export class Leaderboard extends DurableObject<LeaderboardEnv> {
     })
     if (judged !== 'ok') return { ok: false, reason: judged }
 
-    // 表に書けた（トランザクションが確定した）後でだけ、メモリの木を 1 増やす
+    // 表に書けた（トランザクションが確定した）後でだけ、メモリの木を変える。
+    // 木がまだ無ければ表から作る（今のセットは表に入っているので、足さない）。submit の中に await は無く、間に別の送信は入らない
     const slot = slotOf(scoreMs)
-    this.#scores.add(slot, 1)
+    if (this.#scores === null) this.#scores = this.#loadScores()
+    else this.#scores.add(slot, 1)
     return { ok: true, rank: this.#scores.prefixSum(slot) + 1, total: this.#scores.total }
   }
 }

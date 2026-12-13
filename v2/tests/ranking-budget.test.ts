@@ -7,6 +7,7 @@ import {
 } from '../worker/budget'
 import {
   CLIENT_EXHAUSTED_MAX_ENTRIES,
+  CLIENT_EXHAUSTED_TTL_MS,
   createClientExhaustionCache,
   GLOBAL_EXHAUSTED_TTL_MS,
   isBudgetExhausted,
@@ -72,12 +73,14 @@ describe('接続元ごとの上限切れの記憶（createClientExhaustionCache�
   const NEXT_DAY = '2026-12-14'
   const NOW = Date.parse('2026-12-13T10:00:00Z')
 
-  it(`既定は ${GLOBAL_EXHAUSTED_TTL_MS / 1000} 秒・${CLIENT_EXHAUSTED_MAX_ENTRIES} 件まで覚える`, () => {
+  it(`既定は ${CLIENT_EXHAUSTED_TTL_MS / 60_000} 分・${CLIENT_EXHAUSTED_MAX_ENTRIES} 件まで覚える`, () => {
     expect(CLIENT_EXHAUSTED_MAX_ENTRIES).toBe(1000)
+    // 接続元ごとの上限は 1 日単位なので、全体の上限切れ（60 秒）より長く覚えてよい
+    expect(CLIENT_EXHAUSTED_TTL_MS).toBe(10 * 60_000)
     const cache = createClientExhaustionCache()
     cache.mark(DAY, 'a', NOW)
-    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS - 1)).toBe(true)
-    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS)).toBe(false)
+    expect(cache.isExhausted(DAY, 'a', NOW + CLIENT_EXHAUSTED_TTL_MS - 1)).toBe(true)
+    expect(cache.isExhausted(DAY, 'a', NOW + CLIENT_EXHAUSTED_TTL_MS)).toBe(false)
   })
 
   it('覚えた接続元だけが上限切れで、ほかの接続元は上限切れにならない', () => {
@@ -90,7 +93,7 @@ describe('接続元ごとの上限切れの記憶（createClientExhaustionCache�
   it('TTL を過ぎた記憶は使わず、消す', () => {
     const cache = createClientExhaustionCache()
     cache.mark(DAY, 'a', NOW)
-    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS)).toBe(false)
+    expect(cache.isExhausted(DAY, 'a', NOW + CLIENT_EXHAUSTED_TTL_MS)).toBe(false)
     expect(cache.size()).toBe(0)
   })
 
@@ -107,17 +110,15 @@ describe('接続元ごとの上限切れの記憶（createClientExhaustionCache�
     expect(cache.isExhausted(NEXT_DAY, 'c', NOW + 2)).toBe(true)
   })
 
-  it('時計が戻ったら、記憶をすべて忘れる', () => {
+  it('重なったリクエストが前の時刻で mark しても、ほかの記憶を消さない', () => {
     const cache = createClientExhaustionCache()
-    cache.mark(DAY, 'a', NOW)
     cache.mark(DAY, 'b', NOW + 10)
-    expect(cache.isExhausted(DAY, 'a', NOW + 5)).toBe(false)
-    expect(cache.size()).toBe(0)
-
-    cache.mark(DAY, 'a', NOW + 10)
-    cache.mark(DAY, 'b', NOW)
-    expect(cache.isExhausted(DAY, 'a', NOW + 1)).toBe(false)
-    expect(cache.isExhausted(DAY, 'b', NOW + 1)).toBe(true)
+    cache.mark(DAY, 'a', NOW)
+    expect(cache.size()).toBe(2)
+    expect(cache.isExhausted(DAY, 'a', NOW + 5)).toBe(true)
+    expect(cache.isExhausted(DAY, 'b', NOW + 5)).toBe(true)
+    expect(cache.isExhausted(DAY, 'a', NOW + CLIENT_EXHAUSTED_TTL_MS)).toBe(false)
+    expect(cache.isExhausted(DAY, 'b', NOW + CLIENT_EXHAUSTED_TTL_MS)).toBe(true)
   })
 
   it('件数の上限を超えたら、いちばん古い記憶から捨てる（件数は上限を超えない）', () => {
@@ -136,7 +137,7 @@ describe('接続元ごとの上限切れの記憶（createClientExhaustionCache�
     cache.mark(DAY, 'c', NOW + 3)
     expect(cache.size()).toBe(2)
     expect(cache.isExhausted(DAY, 'b', NOW + 4)).toBe(false)
-    expect(cache.isExhausted(DAY, 'a', NOW + GLOBAL_EXHAUSTED_TTL_MS + 1)).toBe(true)
+    expect(cache.isExhausted(DAY, 'a', NOW + CLIENT_EXHAUSTED_TTL_MS + 1)).toBe(true)
   })
 
   it('たくさんの接続元を覚えても、既定の上限の件数を超えない', () => {

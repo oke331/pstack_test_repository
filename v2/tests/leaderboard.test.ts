@@ -80,7 +80,7 @@ describe('Leaderboard.submit: 順位の数え方', () => {
     }
   })
 
-  it('起動時に表をメモリに読み込む（作り直しても前の記録で順位を数える）', async () => {
+  it('作り直しても前の記録で順位を数える（起動後の最初の受け付けで表から木を作る）', async () => {
     const storage = makeSqlStorage()
     const first = makeLeaderboard(NO_CAPS, storage)
     for (const score of [200, 300, 300, 400]) await first.leaderboard.submit(score, CLIENT)
@@ -88,11 +88,46 @@ describe('Leaderboard.submit: 順位の数え方', () => {
     expect(await restarted.leaderboard.submit(350, CLIENT)).toEqual({ ok: true, rank: 4, total: 5 })
   })
 
-  it('起動の読み込みは blockConcurrencyWhile の中で行う（終わるまで RPC を受けない）', () => {
+  it('表の作成は blockConcurrencyWhile の中で行う（終わるまで RPC を受けない）', () => {
     const state = makeState()
     const block = vi.spyOn(state, 'blockConcurrencyWhile')
     new Leaderboard(state, NO_CAPS)
     expect(block).toHaveBeenCalledOnce()
+  })
+
+  /** storage.sql.exec に渡った文のうち、score_counts を読むもの */
+  function scoreReads(exec: { mock: { calls: unknown[][] } }) {
+    return exec.mock.calls.map(([query]) => String(query)).filter((q) => /^\s*select[\s\S]*score_counts/i.test(q))
+  }
+
+  it('起動しただけでは score_counts を読まない（起動のたびの全件読みを、受け付けた送信のときだけにする）', async () => {
+    const storage = makeSqlStorage()
+    const first = makeLeaderboard(NO_CAPS, storage)
+    for (const score of [200, 300]) await first.leaderboard.submit(score, CLIENT)
+    const exec = vi.spyOn(storage.sql, 'exec')
+    makeLeaderboard(NO_CAPS, storage)
+    expect(scoreReads(exec)).toEqual([])
+  })
+
+  it('上限で断る送信は score_counts を読まない（読むのは今日の数とこの接続元の数だけ）', async () => {
+    const storage = makeSqlStorage()
+    const first = makeLeaderboard(NO_CAPS, storage)
+    for (const score of [200, 300]) await first.leaderboard.submit(score, CLIENT)
+    const restarted = makeLeaderboard({ RANKING_DAILY_LIMIT: '0' }, storage)
+    const exec = vi.spyOn(storage.sql, 'exec')
+    expect(await restarted.leaderboard.submit(250, CLIENT)).toEqual({ ok: false, reason: 'global' })
+    expect(scoreReads(exec)).toEqual([])
+  })
+
+  it('起動後に受け付けた最初の送信で 1 回だけ score_counts を読み、そのセットを二重に数えない', async () => {
+    const storage = makeSqlStorage()
+    const first = makeLeaderboard(NO_CAPS, storage)
+    for (const score of [200, 300, 300]) await first.leaderboard.submit(score, CLIENT)
+    const restarted = makeLeaderboard(NO_CAPS, storage)
+    const exec = vi.spyOn(storage.sql, 'exec')
+    expect(await restarted.leaderboard.submit(250, CLIENT)).toEqual({ ok: true, rank: 2, total: 4 })
+    expect(await restarted.leaderboard.submit(300, CLIENT)).toEqual({ ok: true, rank: 3, total: 5 })
+    expect(scoreReads(exec)).toHaveLength(1)
   })
 
   it('submit は score_counts を読まない（読む行は今日の数とこの接続元の数だけ。表の大きさに比例しない）', async () => {

@@ -38,6 +38,13 @@ export function createExhaustionCache(ttlMs: number = GLOBAL_EXHAUSTED_TTL_MS): 
   }
 }
 
+/**
+ * 接続元ごとの上限切れを覚えておく長さ（ミリ秒）。接続元ごとの上限は 1 日（UTC）単位で、断られた接続元は
+ * その日のうちは断られ続けるので、全体の上限切れ（60 秒）より長く覚える。短いと、断られた多くの接続元が
+ * 送り続けるだけで Durable Object の要求（AI コメントと共有の無料枠）を使い切れる（02_SPECIFICATION.md 12章）
+ */
+export const CLIENT_EXHAUSTED_TTL_MS = 10 * 60_000
+
 /** 接続元ごとの上限切れを覚える件数の上限。超えたら古いものから捨てる（isolate のメモリを増やし続けない） */
 export const CLIENT_EXHAUSTED_MAX_ENTRIES = 1000
 
@@ -55,30 +62,30 @@ export interface ClientExhaustionCache {
 
 /**
  * 接続元ごとの上限切れを覚える入れ物を 1 つ作る。覚えるのは 1 つの UTC の日と、キーごとの時刻だけ。
- * 日付が変わった・時計が戻ったら全部忘れる。TTL を過ぎた記憶は使わずに消す。
+ * 日付が変わったら全部忘れる。TTL を過ぎた記憶は使わずに消す。
+ * 時計が戻ったかは見ない。重なったリクエストは前後した時刻で mark するので、それを「戻った」と読むと
+ * 全部を消してしまう。上限は 1 日単位なので、同じ日のうちなら長めに覚えても断る答えは変わらない。
  * maxEntries を超えたら、いちばん古く覚えたものから捨てる（捨てた接続元は Durable Object に聞き直すだけ）
  */
 export function createClientExhaustionCache(
   maxEntries: number = CLIENT_EXHAUSTED_MAX_ENTRIES,
-  ttlMs: number = GLOBAL_EXHAUSTED_TTL_MS,
+  ttlMs: number = CLIENT_EXHAUSTED_TTL_MS,
 ): ClientExhaustionCache {
   if (!Number.isInteger(maxEntries) || maxEntries < 1) throw new RangeError('maxEntries must be a positive integer')
   // Map は覚えた順に並ぶ。覚え直すときは消してから入れ直し、いちばん後ろに回す
   const markedAtMs = new Map<string, number>()
   let currentDay: string | null = null
-  let latestMarkMs = Number.NEGATIVE_INFINITY
 
-  /** 日付が変わった・時計が戻ったら全部忘れる */
-  function forgetIfStale(day: string, nowMs: number): void {
-    if (currentDay === day && nowMs >= latestMarkMs) return
+  /** 日付が変わったら全部忘れる */
+  function forgetIfOtherDay(day: string): void {
+    if (currentDay === day) return
     markedAtMs.clear()
     currentDay = day
-    latestMarkMs = Number.NEGATIVE_INFINITY
   }
 
   return {
     isExhausted(day, key, nowMs) {
-      forgetIfStale(day, nowMs)
+      forgetIfOtherDay(day)
       const marked = markedAtMs.get(key)
       if (marked === undefined) return false
       if (nowMs - marked < ttlMs) return true
@@ -86,14 +93,13 @@ export function createClientExhaustionCache(
       return false
     },
     mark(day, key, nowMs) {
-      forgetIfStale(day, nowMs)
+      forgetIfOtherDay(day)
       markedAtMs.delete(key)
       if (markedAtMs.size >= maxEntries) {
         const oldest = markedAtMs.keys().next().value
         if (oldest !== undefined) markedAtMs.delete(oldest)
       }
       markedAtMs.set(key, nowMs)
-      latestMarkMs = nowMs
     },
     size() {
       return markedAtMs.size
@@ -101,7 +107,6 @@ export function createClientExhaustionCache(
     reset() {
       markedAtMs.clear()
       currentDay = null
-      latestMarkMs = Number.NEGATIVE_INFINITY
     },
   }
 }

@@ -12,9 +12,9 @@
 // 1 日の上限は全体（RANKING_DAILY_LIMIT、既定 5000）と接続元ごと（RANKING_DAILY_LIMIT_PER_CLIENT、既定 30）。
 // ratelimits は拠点ごとに数えるので全体の上限にならない。Durable Object の無料枠はアカウントで共有していて、
 // 使い切ると AI コメントの日次予算（AiBudget）も止まるため、受け付ける回数そのものに天井を付ける。
-// 上限切れは AI コメントと同じく isolate のメモリに 60 秒だけ覚え、その間は Durable Object を呼ばずに 429 を返す
-// （worker/budget-cache.ts。AI コメントの記憶とは別）。全体（'global'）は rankingBudgetCache、
-// 接続元ごと（'client'）は rankingClientCache に接続元のキーで覚える（最大 1,000 件、古いものから捨てる）。
+// 上限切れは isolate のメモリに覚え、その間は Durable Object を呼ばずに 429 を返す
+// （worker/budget-cache.ts。AI コメントの記憶とは別）。全体（'global'）は rankingBudgetCache に 60 秒、
+// 接続元ごと（'client'）は rankingClientCache に接続元のキーで 10 分覚える（最大 1,000 件、古いものから捨てる）。
 // 断られた接続元が送り続けても、Durable Object の要求（AI コメントと共有の無料枠）を使わせないため。
 //
 // 平均は送られた値を使わず、times から Worker が計算する（画面と同じ summarize の四捨五入）。
@@ -108,8 +108,11 @@ async function submitToLeaderboard(env: ScoreEnv, scoreMs: number, clientKey: st
       return error('ranking_unavailable', 502)
     }
     if (!result.ok) {
-      if (result.reason === 'global') rankingBudgetCache.mark(today, nowMs)
-      else rankingClientCache.mark(today, clientKey, nowMs)
+      // 時刻は返事が届いた後で取り直す（await の間に別のリクエストが先に覚えることがあり、前の時刻で覚えると順番が前後する）
+      const answeredAtMs = Date.now()
+      const answeredDay = utcDay(new Date(answeredAtMs))
+      if (result.reason === 'global') rankingBudgetCache.mark(answeredDay, answeredAtMs)
+      else rankingClientCache.mark(answeredDay, clientKey, answeredAtMs)
       return error('rate_limited', 429)
     }
     return json({ rank: result.rank, total: result.total }, 200)

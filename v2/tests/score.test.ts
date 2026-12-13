@@ -3,7 +3,7 @@ import { MAX_PLAUSIBLE_MS, MIN_PLAUSIBLE_MS } from '../src/ranking'
 import { Leaderboard as LeaderboardClass } from '../worker/leaderboard'
 import worker, { Leaderboard, MAX_BODY_BYTES, type Env } from '../worker/index'
 import { LEADERBOARD_NAME, type LeaderboardStub } from '../worker/score'
-import { CLIENT_EXHAUSTED_MAX_ENTRIES, GLOBAL_EXHAUSTED_TTL_MS, rankingBudgetCache, rankingClientCache } from '../worker/budget-cache'
+import { CLIENT_EXHAUSTED_MAX_ENTRIES, CLIENT_EXHAUSTED_TTL_MS, GLOBAL_EXHAUSTED_TTL_MS, rankingBudgetCache, rankingClientCache } from '../worker/budget-cache'
 
 const TIMES = [312, 287, 265, 251, 240] // 平均 271
 const ORIGIN = 'https://example.test'
@@ -293,7 +293,7 @@ describe('POST /api/score: Durable Object（LEADERBOARD）の失敗', () => {
 })
 
 describe('POST /api/score: 1 日（UTC）の上限（Leaderboard が数える）', () => {
-  it(`接続元ごとの上限（client）なら 429 で、${GLOBAL_EXHAUSTED_TTL_MS / 1000} 秒はその接続元の送信を Durable Object に聞かずに 429`, async () => {
+  it(`接続元ごとの上限（client）なら 429 で、${CLIENT_EXHAUSTED_TTL_MS / 60_000} 分はその接続元の送信を Durable Object に聞かずに 429`, async () => {
     vi.useFakeTimers({ now: new Date('2026-12-13T10:00:00Z') })
     const { env, submit, scoreLimit } = makeEnv()
     submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
@@ -332,11 +332,44 @@ describe('POST /api/score: 1 日（UTC）の上限（Leaderboard が数える）
     const { env, submit } = makeEnv()
     submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
     await call(post({ times: TIMES }), env)
-    vi.setSystemTime(start + GLOBAL_EXHAUSTED_TTL_MS - 1)
+    vi.setSystemTime(start + CLIENT_EXHAUSTED_TTL_MS - 1)
     expect((await call(post({ times: TIMES }), env)).status).toBe(429)
-    vi.setSystemTime(start + GLOBAL_EXHAUSTED_TTL_MS)
+    vi.setSystemTime(start + CLIENT_EXHAUSTED_TTL_MS)
     expect((await call(post({ times: TIMES }), env)).status).toBe(200)
     expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it('重なったリクエストで、先に始まった方が後から断られても、ほかの接続元の記憶を消さない', async () => {
+    const start = Date.parse('2026-12-13T10:00:00Z')
+    vi.useFakeTimers({ now: start })
+    const { env, submit } = makeEnv()
+    let answerSlow: (value: { ok: false; reason: 'client' }) => void = () => {}
+    submit.mockImplementationOnce(() => new Promise((resolve) => (answerSlow = resolve)))
+    submit.mockResolvedValueOnce({ ok: false, reason: 'client' })
+    const slow = call(post({ times: TIMES }, { 'CF-Connecting-IP': '198.51.100.1' }), env)
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+    vi.setSystemTime(start + 1_000)
+    expect((await call(post({ times: TIMES }, { 'CF-Connecting-IP': '198.51.100.2' }), env)).status).toBe(429)
+    answerSlow({ ok: false, reason: 'client' })
+    expect((await slow).status).toBe(429)
+    for (const ip of ['198.51.100.1', '198.51.100.2']) {
+      expect((await call(post({ times: TIMES }, { 'CF-Connecting-IP': ip }), env)).status).toBe(429)
+    }
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it('接続元ごとの上限切れは、Durable Object の返事が届いた時刻から数える', async () => {
+    const start = Date.parse('2026-12-13T10:00:00Z')
+    vi.useFakeTimers({ now: start })
+    const { env, submit } = makeEnv()
+    submit.mockImplementationOnce(async () => {
+      vi.setSystemTime(start + 5 * 60_000)
+      return { ok: false, reason: 'client' }
+    })
+    await call(post({ times: TIMES }), env)
+    vi.setSystemTime(start + CLIENT_EXHAUSTED_TTL_MS + 1_000)
+    expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+    expect(submit).toHaveBeenCalledTimes(1)
   })
 
   it('接続元ごとの上限切れは、UTC の日付が変わったら Durable Object に聞き直す', async () => {
