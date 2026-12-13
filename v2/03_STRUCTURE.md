@@ -34,6 +34,7 @@ v2/
 │   ├── timer.ts                   # 待機と計測（v1 timer.js の流用）
 │   ├── storage.ts                 # ベスト記録の保存（v1 storage.js の流用）
 │   ├── ranking.ts                 # 【任意】全体順位の純粋関数（受け付ける範囲・返事の形・上位 %）。Worker と共有
+│   ├── comment-labels.ts          # 【任意】AI コメントの 3 行のラベル（良い点・課題・次の一手）。Worker と共有
 │   ├── hooks/
 │   │   ├── useGame.ts             # useReducer + 待機タイマー + 保存
 │   │   ├── useOncePerSet.ts       # 【任意】終わったセットごとに 1 回だけ取りに行く共通部分（StrictMode・中断）
@@ -50,6 +51,9 @@ v2/
 │   │   └── score.ts               # 【任意】POST /api/score（タイムアウト付き、例外を投げない）
 ├── worker/                        # 【任意】Cloudflare Workers のコード
 │   ├── index.ts                   # 入口。/api/comment（検査・回数制限・Workers AI）と /api/score の振り分け
+│   ├── analysis.ts                # 【任意】AI コメント用に記録の特徴と観点を出す（純粋関数、仕様 9.2）
+│   ├── prompt.ts                  # 【任意】AI コメントのプロンプトと観点ごとの助言の候補（仕様 9.2）
+│   ├── comment-text.ts            # 【任意】AI の応答から 3 行のコメントを取り出して整える（仕様 9.2）
 │   ├── request.ts                 # 2 つの API が共有する検査の部品（メソッド・Origin・Content-Type・本文・IP のキー・回数制限）
 │   ├── score.ts                   # 【任意】POST /api/score（検査・回数制限・Leaderboard）
 │   ├── leaderboard.ts             # 【任意】全体順位を数える Durable Object（SQLite 版、表 3 つ、1 日の上限）
@@ -66,7 +70,10 @@ v2/
 │   ├── ai-budget.test.ts          # 【任意】日次予算（AiBudget・budget.ts）
 │   ├── api-comment.test.ts        # 【任意】画面側の fetchComment
 │   ├── vite-config.test.ts        # 【任意】vite dev でだけ AI_STUB を足すこと
-│   ├── AiComment.test.tsx         # 【任意】AiComment の表示と aria-live
+│   ├── AiComment.test.tsx         # 【任意】AiComment の表示（3 行・ラベルの太字）と aria-live
+│   ├── analysis.test.ts           # 【任意】記録の特徴・目安・観点の選び方（境界値）
+│   ├── prompt.test.ts             # 【任意】プロンプトの中身と観点ごとの候補
+│   ├── comment-text.test.ts       # 【任意】応答の整え方（記号・ラベル・形に従わないとき・長さ）
 │   ├── ranking.test.ts            # 【任意】受け付ける範囲・返事の形・上位 %
 │   ├── leaderboard.test.ts        # 【任意】Leaderboard（順位の数え方・全件集計との一致・1 日の上限・トランザクション・表の形）
 │   ├── fenwick.test.ts            # 【任意】Fenwick tree（素直に数えた答えとの一致）
@@ -92,6 +99,10 @@ v2/
 | `src/hooks/useGame.ts` | `useReducer(next)`、`waiting` の間のタイマー、`finished` での保存を束ねる | `useGame()`（状態、`press`、`start`、ベスト記録を返す） | 4.2, 7章, 8章 |
 | `src/App.tsx` | `pointerdown`・`keydown` を `useGame` に流し、`Stage` と `ResultPanel` を切り替える | なし | 5章 |
 | `src/components/*` | 表示のみ。状態を持たない | 各コンポーネント | 6章 |
+| `worker/analysis.ts` | 【任意】AI コメント用に、1 セットの記録の特徴（平均・最速・最遅・差・標準偏差・前後半の差・目安）と観点を出す。純粋関数 | `analyzeSet`、`levelOf`、`SetFeatures`、`Level`、`Focus`、閾値の定数 | 9.2 |
+| `worker/prompt.ts` | 【任意】AI コメントのシステムプロンプトと、特徴から作る本文 | `SYSTEM_PROMPT`、`FOCUS_TIPS`、`buildUserPrompt` | 9.2 |
+| `worker/comment-text.ts` | 【任意】AI の応答から本文を取り出し、記号を除いて 3 行に整える。形に従わなくても中身があれば返す | `MAX_COMMENT_LENGTH`、`normalizeComment`、`extractComment` | 9.2 |
+| `src/comment-labels.ts` | 【任意】3 行のラベル。Worker と画面で共有 | `COMMENT_LABELS`、`splitLabel` | 9.1, 9.2 |
 | `worker/index.ts` | 【任意】`POST /api/comment` の検査、回数制限、Workers AI（`env.AI`）の呼び出し。`/api/score` は `worker/score.ts` へ振り分ける | `fetch`（`/api/comment`・`/api/score` を振り分け）、`AiBudget`・`Leaderboard`（再 export。wrangler がクラスを見つけるため）、`MAX_BODY_BYTES`・`rateLimitKey`（`request.ts` から再 export） | 9章, 12章 |
 | `worker/request.ts` | 【任意】2 つの API が共有する検査と応答の部品 | `MAX_BODY_BYTES`、`RateLimiter`、`ErrorCode`、`json`、`error`、`noContent`、`errorName`、`readBodyText`、`readJsonBody`、`isSameOrigin`、`isJsonContentType`、`rateLimitKey`、`checkRequestHeaders`、`clientKeyOf`、`checkLimit` | 9章, 12章 |
 | `worker/score.ts` | 【任意】`POST /api/score`。検査、停止スイッチ、回数制限（`SCORE_LIMITER`）、平均の計算（`summarize`）、`Leaderboard` の呼び出し | `SCORE_PATH`、`LEADERBOARD_NAME`、`ScoreEnv`、`LeaderboardStub`、`parseScoreTimes`、`handleScore` | 12章 |
@@ -171,7 +182,7 @@ v1 の `feat/logic` ブランチ（コミット `25a8f58`）にある実装を�
 | Dependabot | `.github/dependabot.yml` に npm（ディレクトリ `/v2`）と github-actions（ディレクトリ `/`）、weekly。`@cloudflare/vite-plugin` のメジャー更新は除外する（2.x は `wrangler.jsonc` を読まないため） |
 | secret | 秘密情報はない（Workers AI はバインディングで呼ぶ）。`.dev.vars` は `.gitignore` に入れ、リポジトリには `.dev.vars.example` を置く |
 | 全体順位の回数制限 | `worker/score.ts` で `ratelimits` バインディング `SCORE_LIMITER` を使い、接続元ごとに 60 秒あたり 5 回（キーは AI コメントと同じ）。加えて `Leaderboard` が 1 日（UTC）の上限を数える（全体 `RANKING_DAILY_LIMIT` 既定 5000、接続元ごと `RANKING_DAILY_LIMIT_PER_CLIENT` 既定 30。`"0"` なら受け付けない）。全体の上限切れは isolate のメモリに 60 秒、接続元ごとの上限切れは接続元のキーごとに 10 分（最大 1,000 件）覚える（AI コメントとは別）。止める手段は var `RANKING_ENABLED`（`"true"` 以外なら 204）。誰でも範囲内の偽の記録を送れることは受け入れている（仕様 12章「悪用について」）。汚れたときの作り直しは 6.1.3 |
-| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 2000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。どちらも `"0"` なら AI を呼ばない。全体の予算切れは isolate のメモリに 60 秒（`GLOBAL_EXHAUSTED_TTL_MS`、同じ UTC の日のうち）だけ覚え、その間は Durable Object を呼ばずに 429。AI を止める主な手段は var `AI_ENABLED`（`"true"` 以外なら 204）。`npm run dev` は既定でスタブ（`AI_STUB`、仕様 10章） |
+| AI の回数制限 | `worker/index.ts` で `ratelimits` バインディングを使って IP ごとに付ける（NFR-10）。接続元ごとに 60 秒あたり 5 回（IPv6 は /64 単位）。全体の上限は Durable Object `AiBudget` の日次予算（`AI_DAILY_LIMIT`、既定 1000）で、接続元ごとの 1 日の上限も同じ `AiBudget`（`AI_DAILY_LIMIT_PER_CLIENT`、既定 20）で付ける。どちらも `"0"` なら AI を呼ばない。全体の予算切れは isolate のメモリに 60 秒（`GLOBAL_EXHAUSTED_TTL_MS`、同じ UTC の日のうち）だけ覚え、その間は Durable Object を呼ばずに 429。AI を止める主な手段は var `AI_ENABLED`（`"true"` 以外なら 204）。`npm run dev` は既定でスタブ（`AI_STUB`、仕様 10章） |
 | Fallow | 継続運用するなら、`fallow audit` の GitHub Action を提案する（未使用コード・重複・循環依存・複雑度）。新規ルールは report-only から始める |
 | ブランチ運用 | `main` へ直接 push せず、feature ブランチ + PR + squash マージ |
 
