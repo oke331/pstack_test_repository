@@ -2,32 +2,12 @@
 // AI コメントはおまけなので、どんな失敗でも例外を投げず null を返す（AC-9）。
 
 import { summarize } from '../logic'
+import { abortOnEither, type FetchFn } from './abort'
 
 /** Worker 側は 3 秒で打ち切る。通信にかかる分を足して、画面側は少し長めに待つ。 */
 export const COMMENT_TIMEOUT_MS = 5_000
 
 const NO_CONTENT = 204
-
-type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-
-/**
- * 呼び出し側の signal とタイムアウトのどちらかで abort される signal を作る。
- * AbortSignal.any は Safari 17.4 からなので使わない（16.4〜17.3 では TypeError になり、コメントが一切出なくなる）。
- * 使い終わったら dispose でタイマーと呼び出し側への登録を外す。
- */
-function abortOnEither(signal: AbortSignal | undefined, ms: number): { signal: AbortSignal; dispose: () => void } {
-  const controller = new AbortController()
-  const onAbort = () => controller.abort(signal?.reason)
-  const timer = setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms)
-  signal?.addEventListener('abort', onAbort, { once: true })
-  return {
-    signal: controller.signal,
-    dispose: () => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-    },
-  }
-}
 
 /**
  * 1 セットの記録に対する AI のひとことを取ってくる。

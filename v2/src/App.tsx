@@ -1,4 +1,4 @@
-// 入力（pointerdown・keydown）を useGame に流し、Stage と ResultPanel を切り替える。仕様は 02_SPECIFICATION.md 5章・6章・9章。
+// 入力（pointerdown・keydown）を useGame に流し、Stage と ResultPanel を切り替える。仕様は 02_SPECIFICATION.md 5章・6章・9章・12章。
 // 時刻は event.timeStamp（performance.now と同じ時間軸）を使い、Date.now() は使わない。
 // 受け付ける入力の条件（左ボタンだけ・修飾キーなし・結果画面の入力無視）は input.ts。
 
@@ -7,6 +7,7 @@ import { ResultPanel } from './components/ResultPanel'
 import { Stage } from './components/Stage'
 import { useAiComment } from './hooks/useAiComment'
 import { useGame } from './hooks/useGame'
+import { useRanking } from './hooks/useRanking'
 import { hasShortcutModifier, isPrimaryPress, isWithinResultGuard } from './input'
 import type { Phase } from './logic'
 
@@ -37,6 +38,7 @@ const isInteractive = (target: EventTarget | null): boolean =>
 export function App() {
   const { state, summary, best, start, press } = useGame()
   const { comment, reset } = useAiComment(state.phase, state.times)
+  const { ranking, reset: resetRanking } = useRanking(state.phase, state.times)
 
   // 最後に送った PRESS の時刻。finished のあいだは、セットを終えた PRESS（finished に入った時刻）になる
   const lastPressAtRef = useRef(Number.NEGATIVE_INFINITY)
@@ -51,8 +53,9 @@ export function App() {
 
   const startSet = useCallback(() => {
     reset()
+    resetRanking()
     start()
-  }, [reset, start])
+  }, [reset, resetRanking, start])
 
   /** 結果画面からの START。出たばかりの結果画面は、最終回の連打で消さない */
   const restart = useCallback(
@@ -96,7 +99,7 @@ export function App() {
       {summary === null ? (
         <Stage state={state} best={best} onStart={startSet} />
       ) : (
-        <ResultPanel times={state.times} summary={summary} best={best} comment={comment} onRestart={restart} />
+        <ResultPanel times={state.times} summary={summary} best={best} comment={comment} ranking={ranking} onRestart={restart} />
       )}
     </div>
   )

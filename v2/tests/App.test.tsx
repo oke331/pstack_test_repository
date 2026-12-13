@@ -8,7 +8,7 @@ import { RESULT_INPUT_GUARD_MS } from '../src/input'
 import { MAX_DELAY_MS } from '../src/timer'
 
 // 入力が START / PRESS のどちらに何回流れたかを数えるため、useGame の start・press を包む。
-const spies = vi.hoisted(() => ({ start: vi.fn(), press: vi.fn(), fetchComment: vi.fn() }))
+const spies = vi.hoisted(() => ({ start: vi.fn(), press: vi.fn(), fetchComment: vi.fn(), submitScore: vi.fn() }))
 
 vi.mock('../src/hooks/useGame', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/hooks/useGame')>()
@@ -31,6 +31,7 @@ vi.mock('../src/hooks/useGame', async (importOriginal) => {
 })
 
 vi.mock('../src/api/comment', () => ({ fetchComment: spies.fetchComment }))
+vi.mock('../src/api/score', () => ({ submitScore: spies.submitScore }))
 
 type FrameCallback = (at: number) => void
 
@@ -136,6 +137,13 @@ interface PendingComment {
 
 let pending: PendingComment[]
 
+interface PendingScore {
+  readonly signal: AbortSignal
+  readonly resolve: (result: { rank: number; total: number } | null) => void
+}
+
+let pendingScores: PendingScore[]
+
 beforeAll(() => {
   window.matchMedia ??= (query: string) =>
     ({
@@ -164,6 +172,14 @@ beforeEach(() => {
   spies.start.mockClear()
   spies.press.mockClear()
   pending = []
+  pendingScores = []
+  spies.submitScore.mockReset()
+  spies.submitScore.mockImplementation(
+    (_times: readonly number[], signal: AbortSignal) =>
+      new Promise<{ rank: number; total: number } | null>((resolve) => {
+        pendingScores.push({ signal, resolve })
+      }),
+  )
   spies.fetchComment.mockReset()
   spies.fetchComment.mockImplementation(
     (_times: readonly number[], signal: AbortSignal) =>
@@ -567,15 +583,15 @@ describe('App: screens', () => {
     renderApp()
     playSet([200, 210, 220, 230, 240])
 
-    const regions = document.querySelectorAll('[aria-live]')
+    // AI のひとことの領域は 1 つ（全体順位の領域は別にある。tests/Ranking.test.tsx）
+    const regions = [...document.querySelectorAll('[aria-live]')].filter((r) => r.contains(screen.getByTestId('ai-comment-loading')))
     expect(regions).toHaveLength(1)
     const region = regions[0]
-    expect(region?.contains(screen.getByTestId('ai-comment-loading'))).toBe(true)
 
     await act(async () => pending[0]?.resolve('いい反応です'))
 
     // 同じ要素のまま中身だけが変わる（領域ごと差し替えると読み上げられない）
-    expect(document.querySelector('[aria-live]')).toBe(region)
+    expect(region?.isConnected).toBe(true)
     expect(region?.contains(screen.getByTestId('ai-comment'))).toBe(true)
   })
 
@@ -660,6 +676,65 @@ describe('App: screens', () => {
     await Promise.resolve()
 
     expect(pending[0]?.signal.aborted).toBe(true)
+  })
+})
+
+describe('App: 全体順位 (spec 12)', () => {
+  it('セットが終わったら 1 回だけ送り、届くまでは「順位を計算中…」、届いたら順位の 1 行', async () => {
+    renderApp()
+    playSet([200, 210, 220, 230, 240])
+
+    expect(spies.submitScore).toHaveBeenCalledTimes(1)
+    expect(spies.submitScore.mock.calls[0]?.[0]).toEqual([200, 210, 220, 230, 240])
+    expect(screen.getByTestId('ranking-loading')).toBeTruthy()
+
+    await act(async () => pendingScores[0]?.resolve({ rank: 123, total: 4567 }))
+
+    expect(screen.getByTestId('ranking').textContent).toBe('全体順位 123 位 / 4,567 セット（上位 3%）')
+    expect(screen.queryByTestId('ranking-loading')).toBeNull()
+    expect(spies.submitScore).toHaveBeenCalledTimes(1)
+  })
+
+  it('順位が出なくても（null）結果画面と AI のひとことは変わらない', async () => {
+    renderApp()
+    playSet([200, 210, 220, 230, 240])
+
+    await act(async () => pendingScores[0]?.resolve(null))
+    await act(async () => pending[0]?.resolve('いい反応です'))
+
+    expect(screen.queryByTestId('ranking')).toBeNull()
+    expect(screen.queryByTestId('ranking-loading')).toBeNull()
+    expect(screen.getByText('平均: 220 ms')).toBeTruthy()
+    expect(screen.getByTestId('ai-comment').textContent).toBe('いい反応です')
+  })
+
+  it('人には無理な速さ（100ms 未満）を含むセットは送らず、順位も出さない', () => {
+    renderApp()
+    playSet([200, 210, 220, 230, 40])
+
+    expect(spies.submitScore).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('ranking-loading')).toBeNull()
+    expect(screen.getByRole('heading', { name: '結果' })).toBeTruthy()
+  })
+
+  it('「もう一度」で送信中のものを中断し、遅れて届いた順位は出さない', async () => {
+    renderApp()
+    playSet([200, 210, 220, 230, 240])
+    const first = pendingScores[0]
+
+    pressStartButton(99_000)
+
+    expect(first?.signal.aborted).toBe(true)
+    ;[300, 310, 320, 330, 340].forEach((ms, i) => {
+      const goAt = 200_000 + 10_000 * i
+      playRound(goAt, ms)
+      if (i < 4) pointerDown(playArea(), goAt + ms + 500)
+    })
+    await act(async () => first?.resolve({ rank: 1, total: 2 }))
+
+    expect(spies.submitScore).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('ranking')).toBeNull()
+    expect(screen.getByTestId('ranking-loading')).toBeTruthy()
   })
 })
 

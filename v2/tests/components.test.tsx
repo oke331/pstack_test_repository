@@ -220,6 +220,46 @@ describe('ResultPanel', () => {
     expect(regions[0]?.textContent).toBe('')
   })
 
+  it('全体順位は平均・最速のすぐ下、AI のひとことのカードより上に出す', () => {
+    renderUi(
+      <ResultPanel
+        times={times}
+        summary={summary}
+        best={NO_BEST}
+        comment={readyComment('いい反応！')}
+        ranking={{ status: 'ready', rank: 3, total: 10 }}
+        onRestart={() => {}}
+      />,
+    )
+    const ranking = screen.getByTestId('ranking')
+    expect(isBefore(screen.getByText('最速: 280 ms'), ranking)).toBe(true)
+    expect(isBefore(ranking, screen.getByTestId('ai-comment-card'))).toBe(true)
+  })
+
+  it('全体順位の読み上げ領域は AI のひとことの領域と別で、入れ子にしない', () => {
+    renderUi(
+      <ResultPanel
+        times={times}
+        summary={summary}
+        best={NO_BEST}
+        comment={readyComment('いい反応！')}
+        ranking={{ status: 'ready', rank: 3, total: 10 }}
+        onRestart={() => {}}
+      />,
+    )
+    const rankingRegion = screen.getByTestId('ranking').closest('[aria-live]')
+    const commentRegion = screen.getByTestId('ai-comment').closest('[aria-live]')
+    expect(rankingRegion).not.toBeNull()
+    expect(rankingRegion).not.toBe(commentRegion)
+    expect(rankingRegion?.contains(commentRegion ?? null)).toBe(false)
+    expect(commentRegion?.contains(rankingRegion ?? null)).toBe(false)
+  })
+
+  it('全体順位を渡さなければ（none）何も出さない', () => {
+    renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={NO_COMMENT} onRestart={() => {}} />)
+    expect(screen.queryByText(/全体順位|順位を計算中/)).toBeNull()
+  })
+
   it('does not nest the comment live region inside another live region', () => {
     renderUi(<ResultPanel times={times} summary={summary} best={NO_BEST} comment={readyComment('いい反応！')} onRestart={() => {}} />)
     const region = screen.getByTestId('ai-comment').closest('[aria-live]')
