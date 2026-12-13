@@ -1,0 +1,6 @@
+# 静的アセットの応答ヘッダー（Workers Static Assets が読む）。
+# frame-ancestors は index.html の meta の CSP では効かないため、ここで応答ヘッダーとして付ける。
+# ほかの CSP の指令は index.html の meta が正本（仕様 10 章）。
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
