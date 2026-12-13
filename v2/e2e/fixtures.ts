@@ -16,7 +16,12 @@ export const JUST_BEFORE_MIN_MS = MIN_DELAY_MS - 1
 /** JUST_BEFORE_MIN_MS からここまで進めれば、最長の待機と次のフレームを越える（計 4100ms） */
 export const PAST_MAX_MS = MAX_DELAY_MS + FRAME_MARGIN_MS - JUST_BEFORE_MIN_MS
 
-export const STUB_COMMENT = 'いい反応です！その調子。'
+/** 本物と同じ 3 行の形（仕様 9.2） */
+export const STUB_COMMENT = [
+  '良い点：5回目の240 msが最速です。',
+  '課題：1回目が312 msと遅めです。',
+  '次の一手：構えを早めに作る。',
+].join('\n')
 /** /api/score の既定の差し替え（全体順位）。順位を見るテストは e2e/ranking.spec.ts で差し替え直す */
 export const STUB_RANKING = { rank: 123, total: 4567 } as const
 

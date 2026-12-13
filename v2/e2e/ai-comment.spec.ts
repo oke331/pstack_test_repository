@@ -1,11 +1,18 @@
 // AI コメント欄の見え方（仕様 9.1）。/api/comment は差し替え、本物の AI は呼ばない。
 // 返事を手元で止めておき、「考えています」のカード → コメントのカードの順に出ることを確かめる。
 import type { Page, Route } from '@playwright/test'
+import { COMMENT_LABELS } from '../src/comment-labels'
+import { MAX_COMMENT_LENGTH } from '../worker/comment-text'
 import { contrast, expect, fixRandom, playSet, test } from './fixtures'
 
-const COMMENT = '平均 280ms はかなり速いです！その調子で続けましょう。'
-/** 区切りのない長い文（80 文字）。375px でも横にはみ出さないこと */
-const LONG_UNBROKEN_COMMENT = 'A'.repeat(80)
+/** 実測した長さに近い 3 行（仕様 9.2。実測の最大は 118 文字） */
+const COMMENT = [
+  '良い点：2回目の240 msが最速で、全体の中でいちばん速い反応でした。',
+  '課題：3回目の520 msだけ遅く、最速との差が280 msまで開いています。',
+  '次の一手：合図を予想して先に動かず、色が変わるのを見てから押しましょう。',
+].join('\n')
+/** 区切りのない長い文（上限の長さ）。375px でも横にはみ出さないこと */
+const LONG_UNBROKEN_COMMENT = 'A'.repeat(MAX_COMMENT_LENGTH)
 
 /** 返事を release() まで止める /api/comment の差し替え。fixtures の差し替えより後に登録するので、こちらが先に使われる */
 async function holdComment(page: Page, respond: (route: Route) => Promise<void>): Promise<() => void> {
@@ -66,8 +73,12 @@ test.describe('375×812（縦）', () => {
     await expect(commentText(page)).toHaveText(COMMENT)
     await expect(loading(page)).toHaveCount(0)
     await expect(card(page).getByText('AI からのひとこと', { exact: true })).toBeVisible()
-    // スクロールしなくても見える位置（平均・最速のすぐ下、記録の一覧より上）にある
-    await expect(card(page)).toBeInViewport()
+    // 3 行は行ごとに改行して見せ、先頭のラベルは太字
+    await expect(commentText(page).locator('strong')).toHaveText([...COMMENT_LABELS])
+    expect(await commentText(page).evaluate((el) => el.textContent)).toBe(COMMENT)
+    expect(await commentText(page).evaluate((el) => getComputedStyle(el).whiteSpace)).toBe('pre-line')
+    // 3 行のカード全体が、スクロールしなくても見える位置（平均・最速のすぐ下、記録の一覧より上）にある
+    await expect(card(page)).toBeInViewport({ ratio: 1 })
     expect(await topOf(page, card(page))).toBeGreaterThan(await topOf(page, page.getByText(/^最速: \d+ ms$/)))
     expect(await topOf(page, card(page))).toBeLessThan(await topOf(page, page.getByRole('listitem').first()))
     await expectNoHorizontalScroll(page)

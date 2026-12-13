@@ -53,6 +53,25 @@ describe('AiComment', () => {
       expect(text.style.color).not.toContain('dimmed')
     })
 
+    it('3 行のコメントは行ごとに改行して出し、先頭のラベル（良い点・課題・次の一手）を太字にする', () => {
+      const text = '良い点：5回目の240 msが最速です。\n課題：1回目が312 msと遅めです。\n次の一手：構えを早めに作る。'
+      render(<AiComment comment={ready(text)} />, { wrapper })
+      const body = screen.getByTestId('ai-comment')
+      // 本文の要素の文字は届いた文そのまま（改行を含む）。改行は white-space: pre-line で見せる
+      expect(body.textContent).toBe(text)
+      expect(body.style.whiteSpace).toBe('pre-line')
+      const labels = Array.from(body.querySelectorAll('strong')).map((el) => el.textContent)
+      expect(labels).toEqual(['良い点：', '課題：', '次の一手：'])
+    })
+
+    it('ラベルの無い行・文の途中のラベルの言葉は太字にしない', () => {
+      const text = '1回目が遅めでした。\n次は課題：を意識して。'
+      render(<AiComment comment={ready(text)} />, { wrapper })
+      const body = screen.getByTestId('ai-comment')
+      expect(body.textContent).toBe(text)
+      expect(body.querySelectorAll('strong')).toHaveLength(0)
+    })
+
     it('ラベルと本文はカードの中にある', () => {
       render(<AiComment comment={ready('いい調子です。')} />, { wrapper })
       const card = screen.getByTestId('ai-comment-card')
