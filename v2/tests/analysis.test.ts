@@ -6,6 +6,7 @@ import {
   levelOf,
   SLOW_AVERAGE_MS,
   SLOWER_TREND_MS,
+  STEADY_SPREAD_MS,
   type Focus,
   type Level,
 } from '../worker/analysis'
@@ -41,6 +42,21 @@ describe('analyzeSet: 数値の特徴', () => {
     const times = Object.freeze([312, 287, 265, 251, 240])
     expect(() => analyzeSet(times)).not.toThrow()
     expect(times).toEqual([312, 287, 265, 251, 240])
+  })
+})
+
+describe('analyzeSet: そろっているか（isSteady）', () => {
+  it('STEADY_SPREAD_MS は 30 ms', () => {
+    expect(STEADY_SPREAD_MS).toBe(30)
+  })
+
+  it.each([
+    ['差 0 ms', [250, 250, 250, 250, 250], true],
+    ['差 29 ms', [250, 279, 260, 255, 265], true],
+    ['差 30 ms（ちょうど）', [250, 280, 260, 255, 265], false],
+    ['差 72 ms', [312, 287, 265, 251, 240], false],
+  ])('%s → %s', (_label, times, expected) => {
+    expect(analyzeSet(times as number[]).isSteady).toBe(expected)
   })
 })
 

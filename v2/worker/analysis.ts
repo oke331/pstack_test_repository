@@ -23,6 +23,11 @@ export const SLOWER_TREND_MS = 40
 export const LARGE_SPREAD_MS = 120
 /** 平均がこれ以上なら「構え方」を見る（目安の「ゆっくり」と同じ区切り） */
 export const SLOW_AVERAGE_MS = RELAXED_BELOW_MS
+/**
+ * 最速と最遅の差がこれ未満なら「そろっている」とみなす。この程度の差は乱れとは言えないので、
+ * 「維持と次の目標」では課題に差を挙げさせず、次の目標を書かせる（worker/prompt.ts）
+ */
+export const STEADY_SPREAD_MS = 30
 
 export type Level = 'とても速い' | '速い' | 'ふつう' | 'ややゆっくり' | 'ゆっくり'
 
@@ -40,6 +45,8 @@ export interface SetFeatures {
   readonly slowestRound: number
   /** 最遅 − 最速 */
   readonly spread: number
+  /** 最遅 − 最速が STEADY_SPREAD_MS 未満 */
+  readonly isSteady: boolean
   /** 母標準偏差（四捨五入） */
   readonly stdDev: number
   /** 4〜5 回目の平均 − 1〜2 回目の平均（四捨五入）。正なら後半のほうが遅い */
@@ -88,6 +95,7 @@ export function analyzeSet(times: readonly number[]): SetFeatures {
     slowest,
     slowestRound: times.indexOf(slowest) + 1,
     spread,
+    isSteady: spread < STEADY_SPREAD_MS,
     stdDev,
     // −0 を 0 にそろえる（プロンプトに「-0」と出さない）
     trend: Math.round(rawTrend) + 0,

@@ -862,13 +862,15 @@ describe('POST /api/comment: 開発用のスタブ（AI_STUB）', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('スタブは画面に出せる長さ（80 文字以内）の空でない文', () => {
+  it(`スタブは画面に出せる長さ（${MAX_COMMENT_LENGTH} 文字以内）の空でない文`, () => {
     expect(STUB_COMMENT.trim()).not.toBe('')
     expect(Array.from(STUB_COMMENT).length).toBeLessThanOrEqual(MAX_COMMENT_LENGTH)
     // 本物と同じ 3 行の形（画面の表示を開発サーバーで確かめられるように）
     const lines = STUB_COMMENT.split('\n')
     expect(lines).toHaveLength(3)
     lines.forEach((line, i) => expect(line.startsWith(COMMENT_LABELS[i]!)).toBe(true))
+    // README の画像にもそのまま使うので、見本だと断る文や過去との比較は入れない
+    expect(STUB_COMMENT).not.toMatch(/見本|スタブ|更新|自己ベスト/)
   })
 
   it('スタブでも検査・回数制限・日次の予算はそのまま通す（ローカルで流れを確かめられる）', async () => {
