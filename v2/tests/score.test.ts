@@ -419,6 +419,21 @@ describe('POST /api/score: 1 日（UTC）の上限（Leaderboard が数える）
     expect(submit).toHaveBeenCalledTimes(2)
   })
 
+  it.each([['client' as const], ['global' as const]])(
+    '前の日に断られた返事（%s）が UTC 0 時をまたいで届いたら、新しい日の上限切れとしては覚えない',
+    async (reason) => {
+      vi.useFakeTimers({ now: new Date('2026-12-13T23:59:59.900Z') })
+      const { env, submit } = makeEnv()
+      submit.mockImplementationOnce(async () => {
+        vi.setSystemTime(new Date('2026-12-14T00:00:00.100Z')) // 返事を待つ間に日付が変わる
+        return { ok: false, reason }
+      })
+      expect((await call(post({ times: TIMES }), env)).status).toBe(429)
+      expect((await call(post({ times: TIMES }), env)).status).toBe(200)
+      expect(submit).toHaveBeenCalledTimes(2)
+    },
+  )
+
   it.each([
     [{ RANKING_DAILY_LIMIT: '0' }],
     [{ RANKING_DAILY_LIMIT_PER_CLIENT: '0' }],

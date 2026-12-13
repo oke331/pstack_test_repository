@@ -111,6 +111,8 @@ async function submitToLeaderboard(env: ScoreEnv, scoreMs: number, clientKey: st
       // 時刻は返事が届いた後で取り直す（await の間に別のリクエストが先に覚えることがあり、前の時刻で覚えると順番が前後する）
       const answeredAtMs = Date.now()
       const answeredDay = utcDay(new Date(answeredAtMs))
+      // 待つ間に UTC の日付が変わったら覚えない（前の日の断りを新しい日の上限切れとして覚えてしまうため）
+      if (answeredDay !== today) return error('rate_limited', 429)
       if (result.reason === 'global') rankingBudgetCache.mark(answeredDay, answeredAtMs)
       else rankingClientCache.mark(answeredDay, clientKey, answeredAtMs)
       return error('rate_limited', 429)
