@@ -13,7 +13,8 @@ export interface AiBudgetEnv {
   AI_DAILY_LIMIT_PER_CLIENT?: string
 }
 
-// 保存するのは当日分だけ。日付が変わった最初の呼び出しで前日までの行を消す。
+// 保存するのは今日の回数（client は IP から作るキー）。日付が変わった後の最初の呼び出しで前日までの行を消す。
+// 呼び出しが届かない間（AI を止めている、上限が "0" など）は、前日までの行も次の呼び出しまで残る。
 // 日付は YYYY-MM-DD なので文字列の大小が日付の前後と一致し、day < ? は主キーの範囲で引ける
 const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS usage_total (day TEXT PRIMARY KEY, count INTEGER NOT NULL)',

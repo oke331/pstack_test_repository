@@ -23,6 +23,8 @@ declare module 'cloudflare:workers' {
 
   export interface DurableObjectState {
     readonly storage: DurableObjectStorage
+    /** callback が終わるまで、このインスタンスに他のイベント（RPC など）を届けない。コンストラクタでの初期化に使う */
+    blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>
   }
 
   export abstract class DurableObject<Env = unknown> {

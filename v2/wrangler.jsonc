@@ -27,16 +27,33 @@
       "namespace_id": "1001",
       // 仮値: 接続元ごとに 60 秒で 5 回まで（IPv4 はアドレス、IPv6 は /64 単位で数える）。値は未決（01_REQUIREMENTS.md の未決 2）
       "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "SCORE_LIMITER",
+      // 全体順位（/api/score）用。AI コメントとは別に数える
+      "namespace_id": "1002",
+      // 接続元ごとに 60 秒で 5 回まで（IPv4 はアドレス、IPv6 は /64 単位）。1 セットは最短でも 7 秒ほどかかる。
+      // 休まず続けて遊ぶと当たることがあり、そのときは順位が出ないだけ（ゲームは動く）
+      "simple": { "limit": 5, "period": 60 }
     }
   ],
   // AI を呼ぶ回数の日次予算。Worker は idFromName("global") で常に同じ 1 インスタンスを呼ぶ（worker/ai-budget.ts）。
   // ratelimits は拠点ごとに数えるため全体の上限にならない。合計を正確に数えるためにこちらを使う。
   // 全体（AI_DAILY_LIMIT）と接続元ごと（AI_DAILY_LIMIT_PER_CLIENT）の 1 日の回数を、同じインスタンスの SQLite で数える
+  // 全体順位は Leaderboard の 1 インスタンス（idFromName("global")）で、平均ごとのセット数と今日の送信回数（全体・接続元ごと）を数える。
+  // 表は Leaderboard のコンストラクタで CREATE TABLE IF NOT EXISTS で作るので、表を足しても migrations は v2 のまま（worker/leaderboard.ts）
   "durable_objects": {
-    "bindings": [{ "name": "AI_BUDGET", "class_name": "AiBudget" }]
+    "bindings": [
+      { "name": "AI_BUDGET", "class_name": "AiBudget" },
+      { "name": "LEADERBOARD", "class_name": "Leaderboard" }
+    ]
   },
-  // Free プランで使えるのは SQLite 版の Durable Object だけ。一度適用した tag は書き換えない（追記のみ）
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AiBudget"] }],
+  // Free プランで使えるのは SQLite 版の Durable Object だけ。一度適用した tag は書き換えない（追記のみ）。
+  // migrations を足した版は versions upload では出せないので、npx wrangler deploy で出す（03_STRUCTURE.md 6.1.1）
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["AiBudget"] },
+    { "tag": "v2", "new_sqlite_classes": ["Leaderboard"] }
+  ],
   "vars": {
     "AI_MODEL": "@cf/google/gemma-4-26b-a4b-it",
     // 停止スイッチ（AI を止めるときの主な手段）。"true" 以外にすると /api/comment は AI を呼ばず 204 を返し、画面にはコメントが出ない
@@ -48,7 +65,14 @@
     // 1 つの接続元（IPv4 はアドレス、IPv6 は /64）が 1 日（UTC）に AI を呼んでよい回数。"0" なら AI を呼ばない。0 以上の整数でなければ 20 として扱う。
     // 60 秒 5 回の制限だけだと 1 つの IP から 1 日 7,200 回送れて全体の 2000 回を 1 つで使い切れるため。
     // 20 回なら全体を使い切るのに 100 個の接続元が要る。上限に達した接続元には 429 を返す
-    "AI_DAILY_LIMIT_PER_CLIENT": "20"
+    "AI_DAILY_LIMIT_PER_CLIENT": "20",
+    // 全体順位の停止スイッチ。"true" 以外にすると /api/score は数えずに 204 を返し、画面には順位が出ない（ゲームは動く）
+    "RANKING_ENABLED": "true",
+    // 全体順位を 1 日（UTC）に受け付ける回数（全体）。"0" なら受け付けない（429）。0 以上の整数でなければ 5000 として扱う。
+    // Durable Object の無料枠はアカウントで共有していて、使い切ると AI コメントの日次予算も止まるので、天井を付ける
+    "RANKING_DAILY_LIMIT": "5000",
+    // 1 つの接続元（IPv4 はアドレス、IPv6 は /64）が 1 日（UTC）に送れる回数。"0" なら受け付けない。0 以上の整数でなければ 30 として扱う
+    "RANKING_DAILY_LIMIT_PER_CLIENT": "30"
   },
   "observability": {
     "enabled": true

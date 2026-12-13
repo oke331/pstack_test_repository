@@ -16,6 +16,7 @@
 | 保存 | `src/storage.ts` | ベスト記録の読み込み・更新・保存。失敗しても例外を投げない | `storage.js` に型を付ける |
 | 画面 | `src/App.tsx`、`src/components/*`、`src/hooks/useGame.ts` | 状態を描画し、入力を状態遷移に流す | 新規（v1 の `app.js`・`index.html`・`style.css` の置き換え） |
 | AI コメント（任意） | `worker/index.ts` | Cloudflare Workers。`POST /api/comment` を受け、Workers AI（`env.AI`）に問い合わせる | 新規 |
+| 全体順位（任意） | `worker/score.ts`、`worker/leaderboard.ts`、`src/ranking.ts` | `POST /api/score` を受け、Durable Object `Leaderboard` で全セットの平均を数えて順位を返す（12章） | 新規 |
 
 - ES モジュール（`import` / `export`）を使う。v1 の `module.exports` の分岐と、グローバルへの配置は廃止する。
 - `logic.ts` は DOM・タイマー・`localStorage` に触らない。`timer.ts` の乱数と `storage.ts` の保存先は、テストで差し替えられるよう引数で受け取る（v1 と同じ）。
@@ -130,7 +131,7 @@ v1 と同じ。
 | ルート | `main.tsx` で `MantineProvider` を置き、`defaultColorScheme="auto"` で OS に追従する（FR-9） |
 | 背景色 | 状態ごとに切り替える。待機=赤系、合図=緑系、フライング=橙系、それ以外=テーマの標準色。Mantine のテーマ色（`red`・`green`・`orange`）を使い、ライト・ダークの両方で文字のコントラストを保つ |
 | 文字 | 大きな `Title` / `Text` で、状態・ミリ秒・「n / 5」を表示する |
-| 結果画面 | `Paper` に、上から「結果」の見出し、平均・最速、AI コメント欄（9.1）、5回の記録の一覧、ベスト記録、「もう一度」ボタンの順に並べる |
+| 結果画面 | `Paper` に、上から「結果」の見出し、平均・最速、全体順位（12.1）、AI コメント欄（9.1）、5回の記録の一覧、ベスト記録、「もう一度」ボタンの順に並べる |
 | 幅 | 375px で横スクロールが出ない（NFR-3） |
 | アクセシビリティ | 状態の変化を `aria-live="polite"` の領域で伝える。遊び方は変化ではないので、この領域の外に置く |
 
@@ -203,7 +204,7 @@ v1 と同じ。
 | 回数制限（IP ごと） | 付ける（NFR-10）。`ratelimits` バインディング `COMMENT_LIMITER` で接続元ごとに **60 秒あたり 5 回**まで（`01_REQUIREMENTS.md` の未決 2、決定済み）。IPv4 はアドレス、IPv6 は /64 単位。IPv4-mapped の `::ffff:a.b.c.d`・`::ffff:XXXX:XXXX` は中の IPv4 アドレス。接続元は `CF-Connecting-IP` で決める。Cloudflare 経由なら必ず付くので、無い・空なら共通のキーで数えずに 400 を返す。`ratelimits` は Cloudflare の拠点ごとに数えるので、全体の上限には使わない |
 | 日次の予算（全体） | 無料枠を超えると失敗または課金になるため、AI を呼ぶ回数を 1 日（UTC）単位で全体で数える。SQLite 版 Durable Object `AiBudget`（`worker/ai-budget.ts`、バインディング `AI_BUDGET`）の 1 インスタンスを `idFromName("global")` で呼び、`consume(clientKey)` で 1 回分を使う。上限は var `AI_DAILY_LIMIT`（既定 2000）。`"0"` は「AI を呼ばない」として扱い、毎回 429 を返す（`AI_DAILY_LIMIT_PER_CLIENT` も同じ。どちらかが 0 なら Worker が Durable Object を呼ばずに 429 を返す）。0 以上の整数でない値（未設定・空・負・小数・数字以外）は 2000 に戻す。gemma-4 は 1 回約 1.7 Neurons なので 2000 回で約 3,400 Neurons となり、無料枠（1 日 10,000 Neurons）に収まる |
 | 日次の上限（接続元ごと） | 1 つの接続元が全体の予算を使い切れないよう、同じ `AiBudget` で接続元ごとの 1 日（UTC）の回数も数える。`clientKey` は回数制限と同じキー（IPv4 はアドレス、IPv6 は /64、IPv4-mapped は中の IPv4）。上限は var `AI_DAILY_LIMIT_PER_CLIENT`（既定 20）。`"0"` は「AI を呼ばない」、0 以上の整数でない値は 20 に戻す。`consume` は全体と接続元の両方が上限の手前のときだけ両方を 1 増やして `'ok'` を返し、どちらかが上限なら何も増やさず、全体の上限なら `'global'`、接続元の上限なら `'client'` を返す（両方なら `'global'`。1 つのトランザクションで行う）。段階的デプロイの間は新旧が両方向に混ざるので、両方を扱う。(1) 旧版 Worker → 新版 Durable Object: 旧版 Worker 向けに `tryConsume(clientKey)` を boolean のまま残す（`consume` と同じ数を使い、`'ok'` のときだけ `true`）。断りの文字列を「通す」と読み違えないようにするため。(2) 新版 Worker → 旧版 Durable Object（`consume` が無い）: `consume` が「メソッドが無い」で失敗したとき（workerd は `TypeError`、文言 `The RPC receiver does not implement the method "consume".` を投げる。wrangler dev で実測）だけ、そのリクエストで 1 回 `tryConsume` に回す。`true` なら `'ok'`、それ以外は `'client'` として 429（理由が分からないので全体の予算切れとしては覚えない）。`consume` で何も数えていないので二重には数えない。それ以外の失敗、`tryConsume` の失敗は 502。新版 Worker が `tryConsume` を呼ぶのはこの場合だけ。60 秒 5 回の制限だけでは 1 つの IP から 1 日 7,200 回送れて全体の 2000 回を 1 つで使い切れたが、20 回にすると使い切るには 100 個の接続元が要る（IPv6 では 1 契約でそろう。「予算の使い切り」を参照） |
-| 予算の保存 | `ctx.storage.sql` の 2 つの表に当日分だけを持つ。`usage_total(day, count)` と `usage_by_client(day, client, count)`（主キー `(day, client)`）。日付が変わった最初の呼び出しで前日までの行を消す |
+| 予算の保存 | `ctx.storage.sql` の 2 つの表に今日の回数を持つ。`usage_total(day, count)` と `usage_by_client(day, client, count)`（主キー `(day, client)`）。日付が変わった後の最初の呼び出しで前日までの行を消す。呼び出しが無い間（`AI_ENABLED` が `"true"` 以外、上限が `"0"` など）は、次の呼び出しまで前日までの行も残る（`client` は IP から作るキー。12章「保存の形」と同じ） |
 | 予算切れの記憶 | `consume` が `'global'` を返したら、Worker はその UTC の日付と時刻（`Date.now()`）を isolate のメモリ（`worker/budget-cache.ts` のモジュールの変数）に覚え、`GLOBAL_EXHAUSTED_TTL_MS`（60 秒）の間は Durable Object を呼ばずに 429 を返す。予算切れの後も全リクエストが 1 つのインスタンスに集まらないようにするため。60 秒たつ、UTC の日付が変わる、時計が覚えた時刻より前に戻る、のどれかで覚えた値は使わず、また Durable Object に聞く。日付の区切りは Worker と Durable Object の時計で別々に決まるので、UTC 0 時の前後で時計がずれると前日の予算切れを翌日分として覚えることがある。短く区切るのは、そのときも 1 日中 429 を返し続けないようにするため。`'client'` は他の接続元に関係ないので覚えない。保存はしないので、isolate ごとに 1 回は Durable Object に聞く |
 | 失敗時の予算 | AI の呼び出しが失敗しても（502）、使った 1 回分は返さない。失敗する前に Workers AI 側で Neurons を使っていることがある（タイムアウト・途中で切れた応答など）ため。返すと、わざと失敗させる呼び出しを繰り返して上限より多く AI を呼べてしまう。返さないので、AI を呼んだ回数は必ず上限以下に収まる |
 | 検査の順番（Worker 側） | メソッド → Origin → Content-Type → 本文 → JSON → 停止スイッチ（`AI_ENABLED`）→ 接続元 IP（`CF-Connecting-IP`、無ければ 400）→ IP ごとの回数制限 → 日次の予算（全体と接続元ごと）→ AI。IP ごとの制限・日次の予算に当たったら 429（`{ "error": "rate_limited" }`）、どちらかの確認自体が失敗したら AI を呼ばずに 502 |
@@ -235,11 +236,11 @@ v1 と同じ。
 |---|---|
 | ローカル | `npm run dev`（Vite + `@cloudflare/vite-plugin`）。Worker・回数制限・Durable Object もローカルで動く。課金を避けるため、`vite dev` のときだけ `vite.config.ts` が var `AI_STUB="true"` を足し、Worker は本物の Workers AI を呼ばず決まった文を返す（検査・回数制限・日次の予算はそのまま通す）。ビルド（本番に出すもの）・`vite preview`・`wrangler dev` には足さない。本物の AI を試すときは `.dev.vars` に `AI_STUB=false` を書いて開発サーバーを起動し直す（`.dev.vars` は vars を上書きする）。本番の `wrangler.jsonc` には `AI_STUB` を書かない |
 | 本番 | Cloudflare Workers（静的アセット付き）。デプロイ先は SHINODA の Cloudflare アカウント。静的アセット（`dist`）と Worker（`worker/index.ts`）を1つの Worker で配信する。`/api/*` だけを Worker のコードで処理する |
-| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`migrations` の `new_sqlite_classes`）を宣言する |
-| 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT` は var。開発用の `AI_STUB` は `wrangler.jsonc` に書かない。`.dev.vars.example` に 5 つの項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
+| バインディング | `wrangler.jsonc` に AI バインディング（名前 `AI`）、`ratelimits` バインディング（`COMMENT_LIMITER`、`SCORE_LIMITER`）、Durable Object（`AI_BUDGET` → クラス `AiBudget`、`LEADERBOARD` → クラス `Leaderboard`。`migrations` の `new_sqlite_classes` で、`v1` が `AiBudget`、`v2` が `Leaderboard`）を宣言する。適用した `migrations` の tag は書き換えず、足すだけにする |
+| 変数 | `AI_MODEL`・`AI_ENABLED`・`AI_DAILY_LIMIT`・`AI_DAILY_LIMIT_PER_CLIENT`・`RANKING_ENABLED`・`RANKING_DAILY_LIMIT`・`RANKING_DAILY_LIMIT_PER_CLIENT` は var。開発用の `AI_STUB` は `wrangler.jsonc` に書かない。`.dev.vars.example` に 8 つの項目名をコメントとして書く（`.dev.vars` に書いた値は vars を上書きするため）。秘密情報はない |
 | CSP | `index.html` の `<meta http-equiv="Content-Security-Policy">` で付ける（AI の出力を表示するページの多層防御）。`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`。`style-src` の `'unsafe-inline'` は Mantine が実行時に入れる `<style>` のため。開発サーバーの React Refresh のインラインスクリプトは Vite がこの meta より前に入れるので、`npm run dev` もこのまま動く。E2E が本番ビルドで違反の無いことを確かめる |
 | 埋め込みの禁止 | `frame-ancestors` は meta の CSP では効かないため、`public/_headers`（Workers Static Assets が読む）で静的アセットの応答ヘッダーとして付ける。`Content-Security-Policy: frame-ancestors 'none'` と、古いブラウザ向けの `X-Frame-Options: DENY`。ヘッダーの CSP は `frame-ancestors` だけで、ほかの指令は meta が正本（2 つの CSP は両方が効く） |
-| デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1 |
+| デプロイの起動 | **暫定で手動**（`01_REQUIREMENTS.md` の未決 5、決定済み）。SHINODA が `main` のクリーンな checkout から、`wrangler versions upload` で Preview URL を作って確かめ、`wrangler versions deploy` で本番に出す。恒久策は Cloudflare Workers Builds（GitHub 連携。OKE の許可が要る）。手順は `03_STRUCTURE.md` の 6.1。Durable Object の `migrations` を足した版（全体順位を入れる版の `v2` など）は `versions upload` では出せないので、`npx wrangler deploy` で出す |
 
 ## 11. 検証仕様
 
@@ -259,5 +260,50 @@ v1 の V-1〜V-7 を引き継ぎ、v2 で加わるものを足す。
 | V-10 | フライング直後に待機時間が過ぎるのを待つ | 古いタイマーで合図が出ない（`NoTimerOutsideWaiting`） | 2.1 | 単体（フェイクタイマー）+ E2E |
 | V-12 | スマホのエミュレーション（iPhone・Android、`hasTouch`）で、タップだけで1セット遊ぶ（開始は「スタート」「もう一度」のタップ）。連打・長押し・2本指タップ、横向き（667×375）で `idle` のボタン以外に触れる操作も試す | 最後まで遊べ、拡大・長押しメニュー・文字選択・2重計測が起きない。ボタン以外に触れても新しいセットは始まらない | AC-11 | E2E（Playwright の端末エミュレーション） |
 | V-11 | 【任意】AI の呼び出しを失敗させる（通信の失敗・204） | 結果画面が通常どおり表示され、コメント欄のカード（読み込み中を含む）は残らない。返事を遅らせると、待つ間は読み込み中のカード、届いたらラベル付きのカードが出る（9.1） | AC-9 | E2E（ネットワークを失敗・遅延させる） |
+| V-13 | 【任意】1 セット遊び、`/api/score` の返事を遅らせる・204・通信の失敗・429 にする | 待つ間は「順位を計算中…」、届いたら平均・最速のすぐ下に「全体順位 N 位 / M セット（上位 P%）」。失敗・停止中は何も出さず（読み込み中も残らない）、結果画面のほかの部分は変わらない。375px で横スクロールが出ない。ライト・ダークで背景に対して 4.5:1 以上（12.1） | 12章 | 単体 + E2E（`/api/score` を差し替える） |
 
 テストの方針は、`03_STRUCTURE.md` の「テスト」の章に書く。
+
+## 12. 全体順位（任意）
+
+ゲーム本体の後に足す機能。誰がいつ遊んだセットも、すべて 1 つの集計に入れ、結果画面に「今のセットが、これまでに遊ばれた全セットの中でどのあたりか」を出す。名前は聞かず、人ごとの記録も持たない。競争の記録ではなく、「自分が今どれぐらいの位置にいるか」を知るための目安とする。本体は、この機能がなくても完結して動く。
+
+| 項目 | 内容 |
+|---|---|
+| 順位の基準 | 5 回の**平均**（`summarize` の四捨五入した整数 ms）。小さいほど上位 |
+| 呼び出し | `finished` に入ったとき、画面から `POST /api/score` を 1 回だけ呼ぶ（`src/hooks/useRanking.ts`）。範囲外の回（下の「受け付ける範囲」）を含むセットは送らない |
+| リクエスト | `{ "times": number[] }`。5 回の記録の数値だけを送る。名前・平均などは送らない（送られても使わない） |
+| 受け付ける範囲 | 各回は `MIN_PLAUSIBLE_MS`（100）〜 `MAX_PLAUSIBLE_MS`（5000）の整数（両端を含む、`src/ranking.ts`）。外れた回を含むセットは 400 で、何も数えない。理由: 人が見てから押すまでには、どれだけ速くても 100ms 前後かかり、それより速いのは合図の前に押し始めたまぐれ。5 秒以上は画面から目を離していたなどで、反応速度の比較にならない。どちらも集計に入れると目安が狂う。ゲームの記録そのものには上限が無く、AI コメント（9章）は 0〜10000 を受け付けるが、順位はこの範囲に絞る。範囲を絞ると、表の行数も最大 4,901 行で止まる |
+| 平均の計算 | Worker が `times` から `summarize`（`src/logic.ts`、画面と同じ関数）で計算する。式を二重に書かない |
+| 応答 | 200 `{ "rank": number, "total": number }`。`rank` は 1 以上 `total` 以下、`total` はこのセットを含めた全セット数。`Cache-Control: no-store` |
+| 検査の順番（Worker 側） | `/api/comment` と同じ考え方。メソッド（POST 以外は 405、`Allow: POST`）→ Origin（同一オリジン以外は 403）→ Content-Type（`application/json` 以外は 415）→ 本文（1,024 バイトまで。超える・読めない・JSON でない・形が違う・範囲外は 400）→ 停止スイッチ（`RANKING_ENABLED`）→ 接続元 IP（`CF-Connecting-IP`、無い・空なら 400）→ IP ごとの回数制限（429、確認自体の失敗は 502）→ 1 日の上限（どちらかが `"0"`、または全体かこの接続元の上限切れを覚えている間は Durable Object を呼ばずに 429）→ Durable Object（上限で断られたら 429、失敗・想定外の返事は 502）。エラーの本文は `{ "error": "bad_request" \| "forbidden" \| "unsupported_media_type" \| "rate_limited" \| "ranking_unavailable" \| "method_not_allowed" }` だけで、詳細はログにだけ残す |
+| 停止スイッチ | var `RANKING_ENABLED`。`"true"` 以外（未設定を含む）のとき、Worker は回数制限も数えず Durable Object も呼ばずに 204 を返し、画面は順位を出さない。`AI_ENABLED` とは別 |
+| 回数制限（IP ごと） | `ratelimits` バインディング `SCORE_LIMITER`（`/api/comment` の `COMMENT_LIMITER` とは別に数える）で、接続元ごとに **60 秒あたり 5 回**まで。キーは `/api/comment` と同じ `rateLimitKey`（IPv4 はアドレス、IPv6 は /64、IPv4-mapped は中の IPv4）。1 セットは最短でも 7 秒ほどかかるので、休まず続けて遊ぶと当たることがあり、そのときは順位が出ないだけ。IPv6 を /64 でまとめるのは `CF-Connecting-IP` に本当の IPv6 アドレスが入る前提。Cloudflare のゾーン設定「Pseudo IPv4」を「Overwrite Headers」にすると、IPv6 の接続元が 1 アドレスごとに別の IPv4 アドレス（240.0.0.0/4）に置き換わり、/64 にまとめられず接続元ごとの上限をすり抜けられる。この設定は使わない（今は有効にしていない） |
+| 1 日の上限 | `ratelimits` は拠点ごとに数えるので全体の上限にならない。Durable Object の無料枠（読み書きした行の数）はアカウントで共有していて、使い切ると AI コメントの日次予算（`AiBudget`）も失敗するため、受け付ける回数そのものに 1 日（UTC）の天井を付ける。全体は var `RANKING_DAILY_LIMIT`（既定 5000）、接続元ごとは var `RANKING_DAILY_LIMIT_PER_CLIENT`（既定 30。キーは回数制限と同じ）。`"0"` は「受け付けない」で、Worker が Durable Object を呼ばずに 429 を返す。0 以上の整数でない値（未設定・空・負・小数・数字以外）は既定値に戻す（AI の上限と同じ読み方、`worker/budget.ts`）。使い切ると UTC 0 時まで順位が出ないだけで、ゲームと AI コメントは動く |
+| 上限切れの記憶 | Durable Object が上限で断ったら、Worker は返事が届いた時刻（`Date.now()` を await の後で取り直す）とその UTC の日付を isolate のメモリに覚え、その間は Durable Object を呼ばずに 429 を返す（`worker/budget-cache.ts`）。全体の上限（`'global'`）は `rankingBudgetCache` に 1 つだけ、60 秒（`GLOBAL_EXHAUSTED_TTL_MS`）覚える（9章「予算切れの記憶」と同じ決まり）。接続元の上限（`'client'`）は `rankingClientCache` に接続元のキーごとに 10 分（`CLIENT_EXHAUSTED_TTL_MS`）覚え、その接続元だけを断る（ほかの接続元は Durable Object に聞く）。断られた接続元が送り続けても、Durable Object の要求（AI コメントと共有の無料枠）を使わせないため。接続元ごとの上限は 1 日単位で、断られた接続元はその日のうちは断られ続けるので、全体より長く覚える。接続元の記憶は最大 1,000 件（`CLIENT_EXHAUSTED_MAX_ENTRIES`）で、超えたらいちばん古く覚えたものから捨てる。UTC の日付が変わったら全部忘れる。接続元の記憶は時計の戻りを見ない（同じ isolate で重なったリクエストは前後した時刻で覚えるので、それを戻りと読むと全部を消してしまう。同じ日のうちなら長めに覚えても断る答えは変わらない）。どちらも AI コメントの記憶とは別に持ち、片方が切れても、もう片方は止めない。Durable Object の失敗は覚えない。保存はしない（isolate が終われば消える） |
+| 集計（Durable Object） | SQLite 版 Durable Object `Leaderboard`（`worker/leaderboard.ts`、バインディング `LEADERBOARD`）の 1 インスタンスを `idFromName("global")`（`LEADERBOARD_NAME`）で呼び、RPC `submit(scoreMs, clientKey)` を呼ぶ。受け付けたら `{ ok: true, rank, total }`、上限で断ったら `{ ok: false, reason: 'global' \| 'client' }`（両方なら `'global'`）。`submit` は `ctx.storage.transactionSync` の 1 つのトランザクションで、(1) 前日までの送信回数の行を消し、(2) 今日の全体と接続元の送信回数を読んで上限を確かめ、(3) 上限の手前なら送信回数 2 つと `score_ms` の行を 1 増やす。上限なら何も保存しない。途中で失敗したら全部取り消す。`scoreMs` は Durable Object でも確かめ（範囲内の整数でなければ例外）、`clientKey` も `AiBudget` と同じく確かめる（空・64 文字超・文字列でなければ `'client'` で断る） |
+| 順位の数え方 | 順位 = `scoreMs` より小さい平均のセット数の合計 + 1。同じ平均は同じ順位（同着）。全セット数 = 全行の `count` の合計。毎回 `score_counts` を全部読まない: 起動後に受け付けた最初の送信で、トランザクションが確定した後に `score_counts` を 1 回だけ読み、平均ごとの数を Fenwick tree（`worker/fenwick.ts`、大きさ 4,901）としてメモリに持つ（読んだ表には今のセットが入っているので、足さない）。起動しただけ・上限で断るだけでは読まない。表はコンストラクタの `ctx.blockConcurrencyWhile` の中で作る。その後はトランザクションが確定した後でだけ木を 1 増やし、順位と全セット数は木から O(log n) で出す。1 回の送信で読む行は、今日の全体と接続元の送信回数の 2 行だけ。正本は SQLite の表で、木は起動のたびに（その後の最初の受け付けで）表から作り直す |
+| 保存の形 | 表は次の 3 つだけ（利用者の承認済み）。`score_counts(score_ms INTEGER PRIMARY KEY, count INTEGER NOT NULL)`（平均の整数 ms ごとのセット数）、`submissions_total(day TEXT PRIMARY KEY, count INTEGER NOT NULL)`（今日の送信回数、全体）、`submissions_by_client(day TEXT NOT NULL, client TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, client))`（今日の送信回数、接続元ごと）。`day` は UTC の `YYYY-MM-DD`。送信回数の 2 つは当日分だけを持ち、日付が変わった最初の送信で前日までの行を消す（`AiBudget` と同じ）。名前・時刻・1 セットごとの行は持たない。**IP から作るキーは持つ**: `submissions_by_client` の `client` は回数制限と同じキー（IPv4 はアドレスそのもの、IPv6 は /64 の部分、IPv4-mapped は中の IPv4）で、その日の送信回数と一緒に持つ。消すのは、UTC で次の日以降に最初の送信を受けたとき（その送信のトランザクションで前日までの行を消す。上限で断った送信でも消す）。送信が Durable Object に届かない間（`RANKING_ENABLED` が `"true"` 以外、上限が `"0"`、誰も遊ばない）は、次に届くまで前日までの行も残る。`LEADERBOARD_NAME` を切り替えたら、前のインスタンスの行はそのまま残る（消し方は `03_STRUCTURE.md` 6.1.3）。キーは記録（`score_counts`）とも時刻とも結び付かない。表はコンストラクタで `CREATE TABLE IF NOT EXISTS` で作るので、表を足しても `migrations` は `v2`（`new_sqlite_classes: ["Leaderboard"]`）のまま。**形を変えるときは利用者の承認を取る**（永続データの形。テストが形を固定している） |
+| 無料枠の見積もり | Durable Object の無料枠（Workers Free）は 1 日に要求 100,000 回・読んだ行 5,000,000・書いた行 100,000 で、`AiBudget` と `Leaderboard` で共有する。**要求**: `/api/score` が Durable Object に届くと 1 回、`/api/comment` が `AiBudget` に届くと 1 回と、どちらも数える（断った呼び出しも数える）。受け付ける分は全体順位 5,000 回と AI コメント 2,000 回で合計 7,000 回。断る分は上限切れの記憶で減らす: 全体の上限切れの後は isolate ごとに 60 秒に 1 回、断られた接続元は isolate ごと・接続元ごとに 10 分に 1 回（1 日 144 回。記憶が無いと回数制限の上限の 1 日 7,200 回）しか届かない。断られた接続元が N 個あると、`Leaderboard` に届く要求は最大でおよそ N × 144 ×（その接続元の送信を受ける isolate の数）回になる。isolate が 1 つなら約 700 個の接続元で 1 日 100,000 回に届き、isolate が多いほど少ない接続元で届く。記憶の 1,000 件を超える接続元は、捨てられた分だけ多く届く（上限は N × 7,200 回）。`/api/comment` の接続元ごとの断り（`'client'`）は Worker で覚えない（9章）ので、`AiBudget` には 1 接続元から 1 日 7,200 回まで届き、約 14 個の接続元で 100,000 回に届く。使い切ったときの影響と受け入れる理由は下の R9。**行**: 受け付けた送信 1 回で読むのは 2 行、書くのは表 3 つの 1 行ずつ（索引の分を含めても数行）で、5,000 回なら書いた行は数万行に収まる。起動後の最初の受け付けで `score_counts` を全部読む分は下の「受け入れている危険」の R3 |
+| 受け入れている危険 | 次の 4 つは設計として受け入れる。**R3（起動のたびの全件読み）**: Durable Object が起動した後、最初に受け付けた送信で `score_counts` を全部（最大 4,901 行）読む。上限で断るだけの送信では読まないので、読む回数は受け付けた送信の数（全体 5,000 回まで）と、起動の回数（休眠、つまりしばらく呼ばれないとメモリから外れることで決まる）の小さい方で抑えられる。表が埋まり、休眠の直後に毎回受け付けられる送信が来続ける最悪の場合、1 日に数百万行を読み、無料枠の 5,000,000 行に届きうる。届くと Durable Object が失敗し、その日は順位と AI コメントが出ない（ゲームは動く）。順位を毎回 O(log n) で出すための代わりで、行の数は平均の種類の数（最大 4,901）で頭打ちになる。**R6（偽の記録）**: もっともらしい偽の記録を送り続けると、全体順位を元に戻らない形でずらせる（`score_counts` に期限は無い）。回数制限と 1 日の上限で量を抑え、汚れたら `03_STRUCTURE.md` 6.1.3 の手順で作り直す。**R7（全体の上限の使い切り）**: 多くの接続元（IPv6 の /64 を替えるなど）から送ると、全体の 1 日の上限を早い時間に使い切れ、その日の残りは誰にも順位が出ない。ゲームと AI コメントは変わらず動き、UTC 0 時に戻る。**R9（Durable Object の要求数の使い切り）**: 多くの接続元（IPv6 の /64 を替えるなど）から、上限で断られた後も送り続けると、全体の上限に当たらないまま、`AiBudget` と共有の Durable Object の要求数（1 日 100,000 回）を使い切れる（上の「無料枠の見積もり」）。使い切られると、次の UTC 0 時まで AI コメントと全体順位が出ない。ゲームと結果表示は変わらず動く。接続元ごとの上限切れを 10 分覚えて減らし、続くときは `AI_ENABLED`・`RANKING_ENABLED` を `"true"` 以外にして止める |
+| 悪用について | 誰でも範囲内のもっともらしい記録を作って送れる（本物のプレイかは確かめられない）。回数制限（60 秒 5 回）と 1 日の上限（接続元ごと 30 回、全体 5000 回）で送れる量に天井を付けるだけで、偽の記録は完全には防げない（IPv6 は /64 単位なので、/48 を持つ 1 契約は多くの接続元になれる。それでも 1 日に足せるのは全体の上限まで）。全体順位は目安で競争ではないので、これを受け入れる。止めたいときは `RANKING_ENABLED` を `"true"` 以外にする。汚れた順位を作り直す手順は `03_STRUCTURE.md` 6.1.3 |
+| タイムアウト | 画面側の `fetch` に 5 秒（`SCORE_TIMEOUT_MS`）。中断の仕組みは 9章と同じ（`src/api/abort.ts` の `abortOnEither`、`AbortSignal.any` は使わない） |
+| 失敗時 | 画面は順位を出さない。エラーは画面に表示しない。ゲームと結果表示、AI コメントは変わらない |
+
+### 12.1 画面の表示（全体順位の行）
+
+全体順位は 3 つの状態を持つ。状態は `useRanking`（`src/hooks/useRanking.ts`）が `{ status: 'loading' | 'ready' | 'none', rank?, total? }` で返し、`Ranking`（`src/components/Ranking.tsx`）が描く。1 セットに 1 回だけ送る仕組み（StrictMode の二重実行でも重ねない、「もう一度」とアンマウントで中断、遅れて届いた返事は使わない）は、AI コメントと共通の `useOncePerSet`（`src/hooks/useOncePerSet.ts`）が受け持つ。
+
+| 状態 | いつ | 表示 |
+|---|---|---|
+| `loading` | `finished` に入った最初の描画から、そのセットの返事が来るまで | 「順位を計算中…」（`data-testid="ranking-loading"`） |
+| `ready` | 順位が届いた | 「全体順位 123 位 / 4,567 セット（上位 3%）」（太字、`data-testid="ranking"`）。全体が 1 セットなら「全体順位 1 位（最初の記録です）」 |
+| `none` | `finished` 以外、範囲外の回を含むセット、停止中（204）、回数制限（429）、失敗、タイムアウト、中断（「もう一度」） | 何も出さない |
+
+| 項目 | 内容 |
+|---|---|
+| 置き場所 | 結果画面の平均・最速のすぐ下、AI コメント欄より上 |
+| 文言 | 数は `toLocaleString('ja-JP')`（3 桁区切り）。上位の割合は `ceil(rank / total × 100)`、最小 1%（整数のまま割り、浮動小数点の誤差で 1 つ上がらないようにする。`topPercent`） |
+| 大きさ | 読み込み中と順位は同じ大きさ（`sm`）の 1 行。届いたときに下の AI コメント欄が動かない。375px 幅の中身（約 300px）に、セット数 4 桁までは 1 行で収まる（Chromium 280px、WebKit 268px で実測）。それより大きい数は折り返し（`overflow-wrap: anywhere`）、横スクロールは出さない |
+| 色 | 標準の文字色。ライト・ダークのどちらでも結果のパネルの背景に対して 4.5:1 以上 |
+| 読み上げ | 順位が届いたときに 1 回だけ、控えめに読む。`aria-live="polite"`・`aria-atomic="true"` の領域を `loading` のときから置き、順位はその中に入れる（届いてから領域ごと差し込むと読まれないため）。「順位を計算中…」は領域の外に置いて読ませない（AI コメント欄の読み込み中の読み上げと重ねないため）。AI コメント欄の領域とは別の領域で、入れ子にしない |

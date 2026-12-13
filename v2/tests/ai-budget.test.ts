@@ -11,7 +11,7 @@ import {
   judgeUsage,
   utcDay,
 } from '../worker/budget'
-import { makeSqlStorage } from './stubs/sql-storage'
+import { makeSqlStorage, makeState } from './stubs/sql-storage'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -101,7 +101,7 @@ describe('isValidClientKey: 接続元のキーとして受け付ける値', () =
 
 function makeBudget(env: AiBudgetEnv = {}) {
   const storage = makeSqlStorage()
-  const budget = new AiBudget({ storage }, env)
+  const budget = new AiBudget(makeState(storage), env)
   const rows = (table: string) => storage.db.prepare(`SELECT * FROM ${table} ORDER BY day, 1`).all()
   return { budget, storage, rows }
 }
@@ -190,7 +190,7 @@ describe('AiBudget.consume（Durable Object、SQLite）: 理由付きで 1 回�
     const env = { AI_DAILY_LIMIT_PER_CLIENT: '2' }
     const { budget, storage } = makeBudget(env)
     expect(await budget.consume('a')).toBe('ok')
-    const restarted = new AiBudget({ storage }, env)
+    const restarted = new AiBudget(makeState(storage), env)
     expect(await consumeTimes(restarted, 'a', 2)).toEqual(['ok', 'client'])
   })
 

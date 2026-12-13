@@ -51,6 +51,29 @@ export function parseClientDailyLimit(raw: string | undefined): number {
   return parseNonNegativeInteger(raw, DEFAULT_AI_DAILY_LIMIT_PER_CLIENT)
 }
 
+/**
+ * 全体順位（/api/score）を 1 日（UTC）に受け付ける回数（全体）の既定値。
+ * 1 回の送信で Durable Object が読む行は数行（今日の数と、この接続元の数）なので、5000 回でも
+ * アカウントで共有する Durable Object の無料枠には十分収まる。使い切ると UTC 0 時まで順位が出ないだけでゲームは動く
+ */
+export const DEFAULT_RANKING_DAILY_LIMIT = 5000
+
+/**
+ * 1 つの接続元（IPv4 はアドレス、IPv6 は /64）が 1 日（UTC）に送れる回数の既定値。
+ * 普通に遊ぶ人には十分（30 セット）で、1 つの接続元が全体の 5000 回を使い切るには 167 個の接続元が要る
+ */
+export const DEFAULT_RANKING_DAILY_LIMIT_PER_CLIENT = 30
+
+/** RANKING_DAILY_LIMIT を 0 以上の整数として読む。0 なら受け付けない。不正な値は既定値（5000）に戻す */
+export function parseRankingDailyLimit(raw: string | undefined): number {
+  return parseNonNegativeInteger(raw, DEFAULT_RANKING_DAILY_LIMIT)
+}
+
+/** RANKING_DAILY_LIMIT_PER_CLIENT を 0 以上の整数として読む。0 なら受け付けない。不正な値は既定値（30）に戻す */
+export function parseRankingClientDailyLimit(raw: string | undefined): number {
+  return parseNonNegativeInteger(raw, DEFAULT_RANKING_DAILY_LIMIT_PER_CLIENT)
+}
+
 /** Workers AI の無料枠と同じく UTC で日付を区切る */
 export function utcDay(now: Date): string {
   return now.toISOString().slice(0, 10)

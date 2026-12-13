@@ -1,9 +1,10 @@
 // 結果画面の AI のひとことを取ってくるフック。仕様は 02_SPECIFICATION.md 9章。
 // AI コメントはおまけなので、失敗しても「コメントなし」になるだけで例外は投げない。
+// 1 セットに 1 回だけ取りに行く仕組み（StrictMode・中断）は useOncePerSet が受け持つ。
 
-import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchComment } from '../api/comment'
 import type { GameState, Phase } from '../logic'
+import { useOncePerSet } from './useOncePerSet'
 
 /**
  * 結果画面のコメント欄の状態。
@@ -23,69 +24,12 @@ export interface UseAiCommentResult {
   readonly reset: () => void
 }
 
-/** どのセット（times の配列）への返事か。返事が null なら「コメントなし」 */
-interface Answer {
-  readonly times: GameState['times']
-  readonly text: string | null
-}
-
-const LOADING: AiCommentState = { status: 'loading' }
 const NONE: AiCommentState = { status: 'none' }
 
-/**
- * 状態は保持せず、phase・times と「どのセットへの返事か」から導く。
- * finished に入った最初の描画から loading になり、エフェクトを待つ間に空の一瞬が挟まらない。
- */
-function deriveState(phase: Phase, times: GameState['times'], answer: Answer | null): AiCommentState {
-  if (phase !== 'finished') return NONE
-  if (answer?.times !== times) return LOADING
-  const text = answer.text
-  return text === null || text.trim() === '' ? NONE : { status: 'ready', text }
-}
-
-/**
- * phase が 'finished' になったら、そのセットのコメントを 1 回だけ取りに行く。
- * times の配列はセットごとに新しく作られるので、同一性で「取得済み」と「どのセットへの返事か」を判定する。
- * StrictMode のエフェクト二重実行でリクエストを重ねたり、送ったものを中断したりしないよう、
- * 取得のエフェクトはクリーンアップで中断しない。中断は reset（新しいセットの開始）とアンマウントで行う。
- */
+/** phase が 'finished' になったら、そのセットのコメントを 1 回だけ取りに行く */
 export function useAiComment(phase: Phase, times: GameState['times']): UseAiCommentResult {
-  const [answer, setAnswer] = useState<Answer | null>(null)
-  const requestedTimesRef = useRef<GameState['times'] | null>(null)
-  const controllerRef = useRef<AbortController | null>(null)
-
-  useEffect(() => {
-    if (phase !== 'finished' || requestedTimesRef.current === times) return
-    requestedTimesRef.current = times
-    const controller = new AbortController()
-    controllerRef.current = controller
-    void fetchComment(times, controller.signal)
-      .catch(() => null)
-      .then((text) => {
-        // 中断済み＝古いセットへの返事。遅れて届いても使わない
-        if (!controller.signal.aborted) setAnswer({ times, text })
-      })
-  }, [phase, times])
-
-  // アンマウントで中断する。StrictMode の模擬アンマウントはすぐ再マウントされるので、
-  // 中断はマイクロタスクまで待ち、その時点でまだ外れているときだけ行う。
-  const mountedRef = useRef(false)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      queueMicrotask(() => {
-        if (!mountedRef.current) controllerRef.current?.abort()
-      })
-    }
-  }, [])
-
-  const reset = useCallback(() => {
-    controllerRef.current?.abort()
-    controllerRef.current = null
-    // 中断したセットは「コメントなし」にする（読み込み中のまま残さない）
-    setAnswer({ times: requestedTimesRef.current ?? [], text: null })
-  }, [])
-
-  return { comment: deriveState(phase, times, answer), reset }
+  const { state, reset } = useOncePerSet(phase, times, fetchComment)
+  if (state.status !== 'ready') return { comment: state, reset }
+  const text = state.value
+  return { comment: text.trim() === '' ? NONE : { status: 'ready', text }, reset }
 }

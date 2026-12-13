@@ -1,4 +1,4 @@
-// E2E の共通部品。どのテストでも /api/comment を差し替え、ページ内の例外があれば失敗にする。
+// E2E の共通部品。どのテストでも /api/comment と /api/score を差し替え、ページ内の例外があれば失敗にする。
 // 時計（page.clock）は performance.now と requestAnimationFrame を偽装するが event.timeStamp は偽装しない。
 // そのため時計は待機時間の検証（V-1・V-3・V-10）だけに使い、計測するテストは Math.random を固定して実時間で待つ。
 // 本体の定数は src から import する（値を書き写すと、本体を変えたときにずれる）。
@@ -17,6 +17,8 @@ export const JUST_BEFORE_MIN_MS = MIN_DELAY_MS - 1
 export const PAST_MAX_MS = MAX_DELAY_MS + FRAME_MARGIN_MS - JUST_BEFORE_MIN_MS
 
 export const STUB_COMMENT = 'いい反応です！その調子。'
+/** /api/score の既定の差し替え（全体順位）。順位を見るテストは e2e/ranking.spec.ts で差し替え直す */
+export const STUB_RANKING = { rank: 123, total: 4567 } as const
 
 /** 結果画面の余白など、ボタンでない場所（play-area の左上寄り） */
 const BACKGROUND_POINT = { x: 8, y: 8 }
@@ -61,6 +63,9 @@ export const test = base.extend<Fixtures>({
   page: async ({ page }, use) => {
     await page.route('**/api/comment', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ comment: STUB_COMMENT }) }),
+    )
+    await page.route('**/api/score', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(STUB_RANKING) }),
     )
     await use(page)
   },
@@ -119,14 +124,23 @@ export async function pressButton(page: Page, name: 'スタート' | 'もう一�
 /**
  * 実時間で 1 セット遊ぶ（Math.random を固定してから呼ぶこと）。結果画面で終わる。
  * スタートは「スタート」ボタン、以降は画面を押す。
+ * reactionDelayMs: 合図から押すまで待つ長さ。全体順位は 100ms 未満の回を含むセットを送らない（src/ranking.ts）ので、
+ * 順位を見るテストは MIN_PLAUSIBLE_MS より長く待つ。省略時は待たずにすぐ押す
  */
-export async function playSet(page: Page, playArea: Locator, press: () => Promise<void>, hasTouch: boolean): Promise<PlayedSet> {
+export async function playSet(
+  page: Page,
+  playArea: Locator,
+  press: () => Promise<void>,
+  hasTouch: boolean,
+  reactionDelayMs = 0,
+): Promise<PlayedSet> {
   await pressButton(page, 'スタート', hasTouch)
   const times: number[] = []
   for (let round = 1; round <= ROUNDS_PER_SET; round += 1) {
     await expectPhase(playArea, 'waiting')
     await expect(roundLabel(page, round)).toBeVisible()
     await expectPhase(playArea, 'go', MAX_DELAY_MS + 2000)
+    if (reactionDelayMs > 0) await page.waitForTimeout(reactionDelayMs)
     await press()
     if (round === ROUNDS_PER_SET) break
     await expectPhase(playArea, 'roundResult')
@@ -147,4 +161,21 @@ export async function playSet(page: Page, playArea: Locator, press: () => Promis
 export async function readLabeledMs(page: Page, label: string): Promise<number> {
   const text = await page.getByText(new RegExp(`^${label}: \\d+ ms$`)).innerText()
   return parseMs(text.slice(label.length + 2))
+}
+
+/** 相対輝度（0 = 黒、1 = 白） */
+function luminance(rgb: string): number {
+  const match = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(rgb)
+  if (match === null) throw new Error(`色を読めない: ${rgb}`)
+  const [r, g, b] = match.slice(1, 4).map((channel) => {
+    const c = Number(channel) / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/** 2 色のコントラスト比（WCAG）。1〜21 */
+export const contrast = (a: string, b: string): number => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
 }

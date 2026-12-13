@@ -1,7 +1,7 @@
 // AI コメント欄の見え方（仕様 9.1）。/api/comment は差し替え、本物の AI は呼ばない。
 // 返事を手元で止めておき、「考えています」のカード → コメントのカードの順に出ることを確かめる。
 import type { Page, Route } from '@playwright/test'
-import { expect, fixRandom, playSet, test } from './fixtures'
+import { contrast, expect, fixRandom, playSet, test } from './fixtures'
 
 const COMMENT = '平均 280ms はかなり速いです！その調子で続けましょう。'
 /** 区切りのない長い文（80 文字）。375px でも横にはみ出さないこと */
@@ -144,22 +144,6 @@ test.describe('横向き（667×375）', () => {
     await expectNoHorizontalScroll(page)
   })
 })
-
-/** 相対輝度（0 = 黒、1 = 白） */
-function luminance(rgb: string): number {
-  const match = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(rgb)
-  if (match === null) throw new Error(`色を読めない: ${rgb}`)
-  const [r, g, b] = match.slice(1, 4).map((channel) => {
-    const c = Number(channel) / 255
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-const contrast = (a: string, b: string): number => {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
-  return (hi + 0.05) / (lo + 0.05)
-}
 
 for (const colorScheme of ['light', 'dark'] as const) {
   test.describe(`配色 ${colorScheme}`, () => {
