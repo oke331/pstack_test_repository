@@ -26,7 +26,7 @@
 | | | |
 |---|---|---|
 | <img src="docs/images/idle.png" width="240" alt="スタート画面。遊び方の一覧とスタートボタン"><br><sub>スタート画面と遊び方</sub> | <img src="docs/images/waiting.png" width="240" alt="赤い画面に、まだ待って… の文字"><br><sub>まだ待って…</sub> | <img src="docs/images/go.png" width="240" alt="緑の画面に、今押して！ の文字"><br><sub>今押して！</sub> |
-| <img src="docs/images/foul.png" width="240" alt="橙の画面に、フライング！ の文字"><br><sub>フライング！</sub> | <img src="docs/images/result.png" width="240" alt="結果画面。平均・最速の下に AI からのひとこと のカード"><br><sub>結果画面と AI からのひとこと</sub> | |
+| <img src="docs/images/foul.png" width="240" alt="橙の画面に、フライング！ の文字"><br><sub>フライング！</sub> | <img src="docs/images/result.png" width="240" alt="結果画面。平均・最速・全体順位の下に、良い点・課題・次の一手の 3 行で書かれた AI からのひとこと のカード"><br><sub>結果画面と AI からのひとこと</sub> | |
 
 ## できること
 
@@ -93,7 +93,7 @@ flowchart LR
 | 制限 | 値 | 設定 |
 |---|---|---|
 | 接続元ごと | 60 秒あたり 5 回 | `wrangler.jsonc` の `ratelimits` |
-| 全体の 1 日（UTC） | 1000 回（1 回平均約 5.5 Neurons、最悪でも約 8,800 Neurons。無料枠の 1 日 10,000 Neurons に収まります） | var `AI_DAILY_LIMIT` |
+| 全体の 1 日（UTC） | 1000 回（1 回平均約 6 Neurons、最悪でも約 9,500 Neurons。無料枠の 1 日 10,000 Neurons に収まります） | var `AI_DAILY_LIMIT` |
 | 接続元ごとの 1 日（UTC） | 20 回 | var `AI_DAILY_LIMIT_PER_CLIENT` |
 
 - 制限に当たると 429 を返します。全体の予算を使い切った日は、Worker がそれをメモリに覚え、その日のうちは Durable Object に問い合わせずに 429 を返します。
